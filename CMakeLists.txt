@@ -6,22 +6,45 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Toolchain floor (std::expected, std::chrono::year_month_day):
+# macOS = AppleClang 16+ (Xcode 16); Linux = GCC 13+ (libstdc++ 13+) or Clang 17+.
+# Sanitizers: the asan/ubsan presets are separate configs because Xcode clang
+# rejects the combined flags; Linux toolchains may combine them in one config.
+if((CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
+   OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 17)
+   OR (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13)
+)
+  message(
+    FATAL_ERROR
+      "Onyx requires C++23 (std::expected, std::chrono::year_month_day): "
+      "AppleClang 16+ (Xcode 16), Clang 17+, or GCC 13+. Found "
+      "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}."
+  )
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+
+# Homebrew-specific hints below are gated on brew's presence so that configure
+# on Linux (or any brew-less host) skips them and falls through to the
+# standard search paths / FetchContent fallbacks.
+find_program(HOMEBREW_EXECUTABLE brew)
 
 include(FetchContent)
 include(OnyxProto)
 
-# --- System / brew dependencies (find_package, source fallback) -----------
+# --- System dependencies (find_package, source fallback) ------------------
 # macOS ships its own sqlite3.h without sqlite3_load_extension() declared;
 # prefer the brew keg (headers/lib built with extension loading enabled).
-execute_process(
-  COMMAND brew --prefix sqlite
-  OUTPUT_VARIABLE BREW_SQLITE_PREFIX
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  ERROR_QUIET
-)
-if(BREW_SQLITE_PREFIX)
-  list(PREPEND CMAKE_PREFIX_PATH "${BREW_SQLITE_PREFIX}")
+if(HOMEBREW_EXECUTABLE)
+  execute_process(
+    COMMAND "${HOMEBREW_EXECUTABLE}" --prefix sqlite
+    OUTPUT_VARIABLE BREW_SQLITE_PREFIX
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+  if(BREW_SQLITE_PREFIX)
+    list(PREPEND CMAKE_PREFIX_PATH "${BREW_SQLITE_PREFIX}")
+  endif()
 endif()
 
 find_package(SQLite3 REQUIRED)
@@ -219,25 +242,29 @@ gtest_discover_tests(onyx_tests)
 
 # --- Lint (optional) --------------------------------------------------------
 # Brew's llvm keg is not on PATH by default; ask brew where it lives.
-execute_process(
-  COMMAND brew --prefix llvm
-  OUTPUT_VARIABLE BREW_LLVM_PREFIX
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  ERROR_QUIET
-)
-find_program(CLANG_TIDY_EXE clang-tidy HINTS "${BREW_LLVM_PREFIX}/bin")
-if(CLANG_TIDY_EXE)
-  # Brew's clang-tidy does not locate the Apple SDK implicitly the way Apple
-  # clang does; pass the sysroot explicitly or every std header is "not found".
+if(HOMEBREW_EXECUTABLE)
   execute_process(
-    COMMAND xcrun --show-sdk-path
-    OUTPUT_VARIABLE ONYX_SDK_PATH
+    COMMAND "${HOMEBREW_EXECUTABLE}" --prefix llvm
+    OUTPUT_VARIABLE BREW_LLVM_PREFIX
     OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_QUIET
   )
+endif()
+find_program(CLANG_TIDY_EXE clang-tidy HINTS "${BREW_LLVM_PREFIX}/bin")
+if(CLANG_TIDY_EXE)
   set(tidy_extra_args "")
-  if(ONYX_SDK_PATH)
-    set(tidy_extra_args --extra-arg=-isysroot --extra-arg=${ONYX_SDK_PATH})
+  if(APPLE)
+    # Brew's clang-tidy does not locate the Apple SDK implicitly the way Apple
+    # clang does; pass the sysroot explicitly or every std header is "not found".
+    execute_process(
+      COMMAND xcrun --show-sdk-path
+      OUTPUT_VARIABLE ONYX_SDK_PATH
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+    )
+    if(ONYX_SDK_PATH)
+      set(tidy_extra_args --extra-arg=-isysroot --extra-arg=${ONYX_SDK_PATH})
+    endif()
   endif()
   file(
     GLOB_RECURSE ONYX_TIDY_SOURCES

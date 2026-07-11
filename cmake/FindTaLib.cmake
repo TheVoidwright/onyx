@@ -1,12 +1,12 @@
 #[[
 Locates the TA-Lib technical analysis library (https://ta-lib.org).
 
-ta-lib 0.6.x (current Homebrew formula) changed layout relative to the
-legacy 0.4.x series:
-  0.4.x: <prefix>/include/ta-lib/ta_libc.h, libta_lib.{a,dylib}
-  0.6.x: <prefix>/include/ta_libc.h,        libta-lib.{a,dylib}
+ta-lib 0.6.x+ (current Homebrew formula and upstream packages) changed layout
+relative to the legacy 0.4.x series:
+  0.4.x: <prefix>/include/ta-lib/ta_libc.h, libta_lib.{a,so,dylib}
+  0.6.x: <prefix>/include/ta_libc.h or include/ta-lib/, libta-lib.{a,so,dylib}
 This module searches both header locations and both library names so either
-version links.
+version links, on macOS (brew) and Linux (/usr, /usr/local) alike.
 
 Defines:
   TaLib::TaLib      - imported target
@@ -20,25 +20,27 @@ if(PkgConfig_FOUND)
   pkg_check_modules(PC_TaLib QUIET ta-lib)
 endif()
 
-execute_process(
-  COMMAND brew --prefix ta-lib
-  OUTPUT_VARIABLE BREW_TA_LIB_PREFIX
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  ERROR_QUIET
-)
+find_program(HOMEBREW_EXECUTABLE brew)
+if(HOMEBREW_EXECUTABLE)
+  execute_process(
+    COMMAND "${HOMEBREW_EXECUTABLE}" --prefix ta-lib
+    OUTPUT_VARIABLE BREW_TA_LIB_PREFIX
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+endif()
 
 find_path(
   TaLib_INCLUDE_DIR
   NAMES ta_libc.h
-  PATHS ${PC_TaLib_INCLUDE_DIRS} ${BREW_TA_LIB_PREFIX}/include /opt/homebrew/include
-        /usr/local/include
+  PATHS ${PC_TaLib_INCLUDE_DIRS} ${BREW_TA_LIB_PREFIX}/include /usr/local/include /usr/include
   PATH_SUFFIXES ta-lib
 )
 
 find_library(
   TaLib_LIBRARY
   NAMES ta-lib ta_lib
-  PATHS ${PC_TaLib_LIBRARY_DIRS} ${BREW_TA_LIB_PREFIX}/lib /opt/homebrew/lib /usr/local/lib
+  PATHS ${PC_TaLib_LIBRARY_DIRS} ${BREW_TA_LIB_PREFIX}/lib /usr/local/lib /usr/lib
 )
 
 include(FindPackageHandleStandardArgs)
