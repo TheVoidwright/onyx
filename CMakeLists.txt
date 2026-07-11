@@ -83,49 +83,82 @@ else()
   set(ONYX_GRPC_LIB grpc++)
 endif()
 
-# --- FetchContent dependencies (pinned tags) ------------------------------
-FetchContent_Declare(
-  cpr
-  GIT_REPOSITORY https://github.com/libcpr/cpr.git
-  GIT_TAG 1.10.5
-)
-FetchContent_Declare(
-  nlohmann_json
-  GIT_REPOSITORY https://github.com/nlohmann/json.git
-  GIT_TAG v3.11.3
-)
-FetchContent_Declare(
-  fmt
-  GIT_REPOSITORY https://github.com/fmtlib/fmt.git
-  GIT_TAG 11.2.0
-)
-FetchContent_Declare(
-  CLI11
-  GIT_REPOSITORY https://github.com/CLIUtils/CLI11.git
-  GIT_TAG v2.4.2
-)
-FetchContent_Declare(
-  tomlplusplus
-  GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git
-  GIT_TAG v3.4.0
-)
-FetchContent_Declare(
-  SQLiteCpp
-  GIT_REPOSITORY https://github.com/SRombauts/SQLiteCpp.git
-  GIT_TAG 3.3.1
-)
-set(SQLITECPP_INTERNAL_SQLITE OFF CACHE BOOL "" FORCE)
-set(SQLITECPP_RUN_CPPLINT OFF CACHE BOOL "" FORCE)
-set(SQLITECPP_RUN_CPPCHECK OFF CACHE BOOL "" FORCE)
+# --- Third-party libraries: system packages first, FetchContent fallback --
+# Every fallback resolves to the same target name as the system package, so
+# consumers below never know which path was taken.
+find_package(cpr CONFIG QUIET)
+if(NOT cpr_FOUND)
+  FetchContent_Declare(
+    cpr
+    GIT_REPOSITORY https://github.com/libcpr/cpr.git
+    GIT_TAG 1.10.5
+  )
+  FetchContent_MakeAvailable(cpr)
+endif()
 
-FetchContent_Declare(
-  googletest
-  GIT_REPOSITORY https://github.com/google/googletest.git
-  GIT_TAG v1.15.2
-)
-set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+find_package(nlohmann_json CONFIG QUIET)
+if(NOT nlohmann_json_FOUND)
+  FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.11.3
+  )
+  FetchContent_MakeAvailable(nlohmann_json)
+endif()
 
-FetchContent_MakeAvailable(cpr nlohmann_json fmt CLI11 tomlplusplus SQLiteCpp)
+find_package(fmt CONFIG QUIET)
+if(NOT fmt_FOUND)
+  FetchContent_Declare(
+    fmt
+    GIT_REPOSITORY https://github.com/fmtlib/fmt.git
+    GIT_TAG 11.2.0
+  )
+  FetchContent_MakeAvailable(fmt)
+endif()
+
+find_package(CLI11 CONFIG QUIET)
+if(NOT CLI11_FOUND)
+  FetchContent_Declare(
+    CLI11
+    GIT_REPOSITORY https://github.com/CLIUtils/CLI11.git
+    GIT_TAG v2.4.2
+  )
+  FetchContent_MakeAvailable(CLI11)
+endif()
+
+find_package(tomlplusplus CONFIG QUIET)
+if(NOT tomlplusplus_FOUND)
+  FetchContent_Declare(
+    tomlplusplus
+    GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git
+    GIT_TAG v3.4.0
+  )
+  FetchContent_MakeAvailable(tomlplusplus)
+endif()
+
+find_package(SQLiteCpp CONFIG QUIET)
+if(NOT SQLiteCpp_FOUND)
+  set(SQLITECPP_INTERNAL_SQLITE OFF CACHE BOOL "" FORCE)
+  set(SQLITECPP_RUN_CPPLINT OFF CACHE BOOL "" FORCE)
+  set(SQLITECPP_RUN_CPPCHECK OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    SQLiteCpp
+    GIT_REPOSITORY https://github.com/SRombauts/SQLiteCpp.git
+    GIT_TAG 3.3.1
+  )
+  FetchContent_MakeAvailable(SQLiteCpp)
+endif()
+
+find_package(GTest CONFIG QUIET)
+if(NOT GTest_FOUND)
+  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG v1.15.2
+  )
+  FetchContent_MakeAvailable(googletest)
+endif()
 
 # --- onyx_domain: header-only public contracts ----------------------------
 add_library(onyx_domain INTERFACE)
@@ -171,12 +204,11 @@ target_compile_features(onyx_ipc PUBLIC cxx_std_23)
 
 # --- onyx: CLI binary ------------------------------------------------------
 add_executable(onyx src/cli/main.cpp)
-target_link_libraries(onyx PRIVATE onyx_core onyx_ipc CLI11::CLI11)
+target_link_libraries(onyx PRIVATE onyx_ipc CLI11::CLI11)
 target_compile_features(onyx PRIVATE cxx_std_23)
 
 # --- Tests ------------------------------------------------------------------
 enable_testing()
-FetchContent_MakeAvailable(googletest)
 
 add_executable(onyx_tests tests/date_test.cc)
 target_link_libraries(onyx_tests PRIVATE onyx_core GTest::gtest_main)
