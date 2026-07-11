@@ -11,7 +11,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 include(FetchContent)
 include(OnyxProto)
 
-# --- System / brew dependencies (find_package) ---------------------------
+# --- System / brew dependencies (find_package, source fallback) -----------
 # macOS ships its own sqlite3.h without sqlite3_load_extension() declared;
 # prefer the brew keg (headers/lib built with extension loading enabled).
 execute_process(
@@ -25,9 +25,63 @@ if(BREW_SQLITE_PREFIX)
 endif()
 
 find_package(SQLite3 REQUIRED)
-find_package(TaLib REQUIRED)
-find_package(Protobuf CONFIG REQUIRED)
-find_package(gRPC CONFIG REQUIRED)
+
+find_package(TaLib QUIET)
+if(NOT TaLib_FOUND)
+  message(STATUS "ta-lib not found on the system - building v0.6.4 from source")
+  set(BUILD_DEV_TOOLS OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    talib
+    GIT_REPOSITORY https://github.com/TA-Lib/ta-lib.git
+    GIT_TAG v0.6.4
+  )
+  FetchContent_MakeAvailable(talib)
+  add_library(TaLib::TaLib ALIAS ta-lib-static)
+endif()
+
+# gRPC + protobuf must come from the same provider: generated code from one
+# protoc release does not compile against another release's libprotobuf. When
+# the brew gRPC package is absent, both are built from gRPC's source tree
+# (module providers) and codegen below must use the in-build protoc /
+# grpc_cpp_plugin - never a system protoc that happens to be on PATH.
+find_package(gRPC CONFIG QUIET)
+if(gRPC_FOUND)
+  find_package(Protobuf CONFIG REQUIRED)
+  set(ONYX_PROTOC_TARGET protobuf::protoc)
+  set(ONYX_GRPC_PLUGIN_TARGET gRPC::grpc_cpp_plugin)
+  set(ONYX_PROTOBUF_LIB protobuf::libprotobuf)
+  set(ONYX_GRPC_LIB gRPC::grpc++)
+else()
+  message(STATUS "gRPC not found on the system - building v1.74.1 from source (slow)")
+  set(gRPC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(gRPC_BUILD_CSHARP_EXT OFF CACHE BOOL "" FORCE)
+  set(gRPC_BUILD_GRPC_CSHARP_PLUGIN OFF CACHE BOOL "" FORCE)
+  set(gRPC_BUILD_GRPC_NODE_PLUGIN OFF CACHE BOOL "" FORCE)
+  set(gRPC_BUILD_GRPC_OBJECTIVE_C_PLUGIN OFF CACHE BOOL "" FORCE)
+  set(gRPC_BUILD_GRPC_PHP_PLUGIN OFF CACHE BOOL "" FORCE)
+  set(gRPC_BUILD_GRPC_PYTHON_PLUGIN OFF CACHE BOOL "" FORCE)
+  set(gRPC_BUILD_GRPC_RUBY_PLUGIN OFF CACHE BOOL "" FORCE)
+  set(gRPC_INSTALL OFF CACHE BOOL "" FORCE)
+  set(gRPC_PROTOBUF_PROVIDER module CACHE STRING "" FORCE)
+  set(gRPC_ABSL_PROVIDER module CACHE STRING "" FORCE)
+  # package, not module: cpr already vendors a 'zlib' target and two same-name
+  # targets abort configure; the SDK zlib satisfies gRPC.
+  set(gRPC_ZLIB_PROVIDER package CACHE STRING "" FORCE)
+  set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
+  set(protobuf_INSTALL OFF CACHE BOOL "" FORCE)
+  set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    grpc
+    GIT_REPOSITORY https://github.com/grpc/grpc.git
+    GIT_TAG v1.74.1
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(grpc)
+  set(ONYX_PROTOC_TARGET protoc)
+  set(ONYX_GRPC_PLUGIN_TARGET grpc_cpp_plugin)
+  set(ONYX_PROTOBUF_LIB libprotobuf)
+  set(ONYX_GRPC_LIB grpc++)
+endif()
 
 # --- FetchContent dependencies (pinned tags) ------------------------------
 FetchContent_Declare(
@@ -84,6 +138,10 @@ onyx_add_proto_library(
   onyx_proto
   PROTO "${CMAKE_SOURCE_DIR}/proto/onyx/v1/onyx.proto"
   IMPORT_DIR "${CMAKE_SOURCE_DIR}/proto"
+  PROTOC_TARGET ${ONYX_PROTOC_TARGET}
+  GRPC_PLUGIN_TARGET ${ONYX_GRPC_PLUGIN_TARGET}
+  PROTOBUF_LIB ${ONYX_PROTOBUF_LIB}
+  GRPC_LIB ${ONYX_GRPC_LIB}
 )
 
 # --- onyx_core: business-logic library (no protobuf/grpc dependency) ------
@@ -108,7 +166,7 @@ target_compile_features(onyx_core PUBLIC cxx_std_23)
 # --- onyx_ipc: the only target linking onyx_proto/gRPC --------------------
 add_library(onyx_ipc STATIC src/ipc/onyx_service.cc)
 target_include_directories(onyx_ipc PUBLIC "${CMAKE_SOURCE_DIR}/include")
-target_link_libraries(onyx_ipc PUBLIC onyx_core onyx_proto gRPC::grpc++)
+target_link_libraries(onyx_ipc PUBLIC onyx_core onyx_proto ${ONYX_GRPC_LIB})
 target_compile_features(onyx_ipc PUBLIC cxx_std_23)
 
 # --- onyx: CLI binary ------------------------------------------------------
@@ -126,3 +184,43 @@ target_compile_features(onyx_tests PRIVATE cxx_std_23)
 
 include(GoogleTest)
 gtest_discover_tests(onyx_tests)
+
+# --- Lint (optional) --------------------------------------------------------
+# Brew's llvm keg is not on PATH by default; ask brew where it lives.
+execute_process(
+  COMMAND brew --prefix llvm
+  OUTPUT_VARIABLE BREW_LLVM_PREFIX
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET
+)
+find_program(CLANG_TIDY_EXE clang-tidy HINTS "${BREW_LLVM_PREFIX}/bin")
+if(CLANG_TIDY_EXE)
+  # Brew's clang-tidy does not locate the Apple SDK implicitly the way Apple
+  # clang does; pass the sysroot explicitly or every std header is "not found".
+  execute_process(
+    COMMAND xcrun --show-sdk-path
+    OUTPUT_VARIABLE ONYX_SDK_PATH
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+  set(tidy_extra_args "")
+  if(ONYX_SDK_PATH)
+    set(tidy_extra_args --extra-arg=-isysroot --extra-arg=${ONYX_SDK_PATH})
+  endif()
+  file(
+    GLOB_RECURSE ONYX_TIDY_SOURCES
+    CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/src/*.cc"
+    "${CMAKE_SOURCE_DIR}/src/*.cpp"
+    "${CMAKE_SOURCE_DIR}/tests/*.cc"
+  )
+  add_custom_target(
+    tidy
+    COMMAND "${CLANG_TIDY_EXE}" -p "${CMAKE_BINARY_DIR}" ${tidy_extra_args} ${ONYX_TIDY_SOURCES}
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "Running clang-tidy over first-party sources"
+    VERBATIM
+  )
+else()
+  message(WARNING "clang-tidy not found - the 'tidy' target is unavailable")
+endif()

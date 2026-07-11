@@ -1,13 +1,20 @@
 #[[
-onyx_add_proto_library(<target> PROTO <file> IMPORT_DIR <dir>)
+onyx_add_proto_library(<target>
+  PROTO <file> IMPORT_DIR <dir>
+  PROTOC_TARGET <tgt> GRPC_PLUGIN_TARGET <tgt> PROTOBUF_LIB <tgt> GRPC_LIB <tgt>)
 
 Generates protobuf + gRPC C++ stubs for a single .proto file and wraps them
 in a static library target linked against protobuf and gRPC. <file> must live
 under <dir>; the generated tree mirrors that relative path (matching the
 #include paths used by consumers, e.g. "onyx/v1/onyx.pb.h").
+
+The protoc / plugin / library targets are passed in by the caller so that
+codegen always uses the executables that match the protobuf library being
+linked - the brew targets in the find_package path, the in-build targets in
+the FetchContent fallback. A system protoc on PATH is never used.
 #]]
 function(onyx_add_proto_library TARGET_NAME)
-  set(one_value_args PROTO IMPORT_DIR)
+  set(one_value_args PROTO IMPORT_DIR PROTOC_TARGET GRPC_PLUGIN_TARGET PROTOBUF_LIB GRPC_LIB)
   cmake_parse_arguments(ARG "" "${one_value_args}" "" ${ARGN})
 
   get_filename_component(proto_abs "${ARG_PROTO}" ABSOLUTE)
@@ -27,16 +34,16 @@ function(onyx_add_proto_library TARGET_NAME)
   add_custom_command(
     OUTPUT "${pb_cc}" "${pb_h}" "${grpc_cc}" "${grpc_h}"
     COMMAND
-      protobuf::protoc ARGS --cpp_out="${gen_dir}" --grpc_out="${gen_dir}"
-      --plugin=protoc-gen-grpc=$<TARGET_FILE:gRPC::grpc_cpp_plugin> -I "${ARG_IMPORT_DIR}"
+      "$<TARGET_FILE:${ARG_PROTOC_TARGET}>" --cpp_out=${gen_dir} --grpc_out=${gen_dir}
+      --plugin=protoc-gen-grpc=$<TARGET_FILE:${ARG_GRPC_PLUGIN_TARGET}> -I "${ARG_IMPORT_DIR}"
       "${proto_abs}"
-    DEPENDS "${proto_abs}" protobuf::protoc gRPC::grpc_cpp_plugin
+    DEPENDS "${proto_abs}" ${ARG_PROTOC_TARGET} ${ARG_GRPC_PLUGIN_TARGET}
     COMMENT "Generating protobuf/gRPC C++ stubs for ${proto_rel}"
     VERBATIM
   )
 
   add_library(${TARGET_NAME} STATIC "${pb_cc}" "${pb_h}" "${grpc_cc}" "${grpc_h}")
   target_include_directories(${TARGET_NAME} PUBLIC "${gen_dir}")
-  target_link_libraries(${TARGET_NAME} PUBLIC protobuf::libprotobuf gRPC::grpc++)
+  target_link_libraries(${TARGET_NAME} PUBLIC ${ARG_PROTOBUF_LIB} ${ARG_GRPC_LIB})
   set_target_properties(${TARGET_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endfunction()
