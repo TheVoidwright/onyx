@@ -1,0 +1,36 @@
+{
+  "results": [
+    {
+      "ticker": "AAPL",
+      "name": "Apple Inc.",
+      "market": "stocks",
+      "locale": "us",
+      "primary_exchange": "XNAS",
+      "type": "CS",
+      "active": true,
+      "currency_name": "usd",
+      "cik": "0000320193",
+      "composite_figi": "BBG000B9XRY4",
+      "share_class_figi": "BBG001S5N8V8",
+      "sic_description": "ELECTRONIC COMPUTERS",
+      "last_updated_utc": "2024-01-02T00:00:00Z"
+    },
+    {
+      "ticker": "ZZZ_NO_SECTOR",
+      "name": "No Sector Test Co.",
+      "market": "stocks",
+      "locale": "us",
+      "primary_exchange": "XNYS",
+      "type": "CS",
+      "active": false,
+      "currency_name": "usd",
+      "cik": "0000000001",
+      "composite_figi": "BBG000000000",
+      "last_updated_utc": "2024-01-02T00:00:00Z"
+    }
+  ],
+  "status": "OK",
+  "request_id": "ghi789",
+  "count": 2,
+  "next_url": "https://api.polygon.io/v3/reference/tickers?cursor=abc123def"
+}

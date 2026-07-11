@@ -1,0 +1,40 @@
+{
+  "results": [
+    {
+      "id": "abc-123",
+      "publisher": {
+        "name": "Benzinga",
+        "homepage_url": "https://www.benzinga.com",
+        "logo_url": "https://www.benzinga.com/logo.png",
+        "favicon_url": "https://www.benzinga.com/favicon.ico"
+      },
+      "title": "Apple Unveils New Product Line",
+      "author": "Jane Reporter",
+      "published_utc": "2024-01-02T12:34:56Z",
+      "article_url": "https://www.benzinga.com/apple-new-product",
+      "tickers": ["AAPL"],
+      "amp_url": "https://www.benzinga.com/apple-new-product.amp",
+      "image_url": "https://www.benzinga.com/apple-new-product.jpg",
+      "description": "Apple announced a new product line at its event today.",
+      "keywords": ["Apple", "Product Launch"]
+    },
+    {
+      "id": "def-456",
+      "publisher": {
+        "name": "Reuters",
+        "homepage_url": "https://www.reuters.com"
+      },
+      "title": "Apple Earnings Beat Expectations",
+      "author": "John Analyst",
+      "published_utc": "2024-01-03T09:15:30.500Z",
+      "article_url": "https://www.reuters.com/apple-earnings",
+      "tickers": ["AAPL"],
+      "description": "Apple reported quarterly earnings above analyst expectations.",
+      "keywords": ["Apple", "Earnings"]
+    }
+  ],
+  "status": "OK",
+  "request_id": "mno345",
+  "count": 2,
+  "next_url": ""
+}
