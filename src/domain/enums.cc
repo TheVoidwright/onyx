@@ -49,29 +49,51 @@ std::string ToString(Alignment value) {
 }
 
 std::expected<Direction, std::string> DirectionFromString(std::string_view value) {
-  if (value == "long") return Direction::kLong;
-  if (value == "short") return Direction::kShort;
+  if (value == "long") {
+    return Direction::kLong;
+  }
+  if (value == "short") {
+    return Direction::kShort;
+  }
   return std::unexpected("unknown Direction: " + std::string(value));
 }
 
 std::expected<Timeframe, std::string> TimeframeFromString(std::string_view value) {
-  if (value == "daily") return Timeframe::kDaily;
-  if (value == "weekly") return Timeframe::kWeekly;
+  if (value == "daily") {
+    return Timeframe::kDaily;
+  }
+  if (value == "weekly") {
+    return Timeframe::kWeekly;
+  }
   return std::unexpected("unknown Timeframe: " + std::string(value));
 }
 
 std::expected<Timespan, std::string> TimespanFromString(std::string_view value) {
-  if (value == "minute5") return Timespan::kMinute5;
-  if (value == "hour") return Timespan::kHour;
-  if (value == "day") return Timespan::kDay;
+  if (value == "minute5") {
+    return Timespan::kMinute5;
+  }
+  if (value == "hour") {
+    return Timespan::kHour;
+  }
+  if (value == "day") {
+    return Timespan::kDay;
+  }
   return std::unexpected("unknown Timespan: " + std::string(value));
 }
 
 std::expected<Alignment, std::string> AlignmentFromString(std::string_view value) {
-  if (value == "aligned") return Alignment::kAligned;
-  if (value == "mixed") return Alignment::kMixed;
-  if (value == "opposed") return Alignment::kOpposed;
-  if (value == "unavailable") return Alignment::kUnavailable;
+  if (value == "aligned") {
+    return Alignment::kAligned;
+  }
+  if (value == "mixed") {
+    return Alignment::kMixed;
+  }
+  if (value == "opposed") {
+    return Alignment::kOpposed;
+  }
+  if (value == "unavailable") {
+    return Alignment::kUnavailable;
+  }
   return std::unexpected("unknown Alignment: " + std::string(value));
 }
 

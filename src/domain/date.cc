@@ -10,7 +10,7 @@ std::string ToIso(Date date) {
   std::array<char, 11> buf{};
   std::snprintf(buf.data(), buf.size(), "%04d-%02u-%02u", static_cast<int>(date.year()),
                 static_cast<unsigned>(date.month()), static_cast<unsigned>(date.day()));
-  return std::string(buf.data());
+  return {buf.data()};
 }
 
 std::expected<Date, std::string> DateFromIso(std::string_view iso) {
