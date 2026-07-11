@@ -209,6 +209,7 @@ add_library(
   src/data/provider/rate_limiter.cc
   src/data/provider/polygon_parsing.cc
   src/data/provider/polygon_provider.cc
+  src/data/universe/universe.cc
 )
 target_include_directories(onyx_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
 # Internal headers (e.g. src/data/provider/polygon_parsing.h) are not part of
@@ -248,6 +249,7 @@ add_executable(
   tests/rate_limiter_test.cc
   tests/polygon_parsing_test.cc
   tests/polygon_provider_test.cc
+  tests/universe_test.cc
 )
 target_link_libraries(onyx_tests PRIVATE onyx_core GTest::gtest_main)
 target_include_directories(onyx_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
