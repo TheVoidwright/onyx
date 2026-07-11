@@ -1,0 +1,90 @@
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "onyx/domain/analysis.h"
+#include "onyx/domain/date.h"
+#include "onyx/domain/market.h"
+#include "onyx/domain/pipeline.h"
+
+namespace SQLite {
+class Database;
+}
+
+namespace onyx {
+
+// Repository facade over the SQLite-backed M1 schema. Owns the sole
+// connection used by a process; the operational rule is one writer at a
+// time (see plan: "don't run scan while serve is mid-fetch").
+//
+// GetDailyBars() is the only bar-read API: point-in-time discipline (no
+// lookahead) is enforced structurally here rather than by caller convention.
+class Store {
+ public:
+  Store(Store&&) noexcept;
+  Store& operator=(Store&&) noexcept;
+  Store(const Store&) = delete;
+  Store& operator=(const Store&) = delete;
+  ~Store();
+
+  // Opens (creating if absent) the SQLite database at db_path, applies WAL
+  // mode, a 5000ms busy_timeout, foreign_keys ON, and runs idempotent
+  // migrations.
+  static std::expected<Store, std::string> Open(const std::filesystem::path& db_path);
+
+  void UpsertDailyBars(std::span<const DailyBar> bars);
+
+  // Returns up to lookback_bars bars for symbol with date <= as_of, ascending
+  // by date (oldest first). Never returns a bar with date > as_of.
+  std::vector<DailyBar> GetDailyBars(const std::string& symbol, Date as_of, int lookback_bars);
+
+  std::optional<Date> LatestBarDate();
+  std::optional<Date> LatestBarDate(const std::string& symbol);
+  void DeleteDailyBars(const std::string& symbol);
+
+  void UpsertSymbols(std::span<const SymbolMeta> symbols);
+  std::vector<SymbolMeta> GetActiveSymbols();
+
+  void UpsertSplits(std::span<const Split> splits);
+  std::vector<Split> GetSplits(const std::string& symbol);
+
+  int64_t CreateRun(const std::string& kind, Date as_of, const std::string& config_hash,
+                    const std::string& code_version);
+  std::vector<Run> ListRuns(int limit);
+
+  void InsertIndicatorSnapshot(int64_t run_id, const std::string& symbol,
+                               const IndicatorSnapshot& snapshot);
+  std::optional<IndicatorSnapshot> GetIndicatorSnapshot(int64_t run_id, const std::string& symbol);
+
+  void InsertSignals(int64_t run_id, const std::string& symbol, std::span<const Signal> signals);
+  std::vector<Signal> GetSignals(int64_t run_id, const std::string& symbol);
+
+  // Returns the assigned candidates.id (candidate.id is ignored on input).
+  int64_t InsertCandidate(const Candidate& candidate);
+  // Ordered by rank; each Candidate is populated with its signals.
+  std::vector<Candidate> GetCandidates(int64_t run_id);
+  void UpdateCandidateStatus(int64_t candidate_id, const std::string& status);
+
+  void InsertSentiment(const SentimentRecord& record);
+  std::vector<SentimentRecord> GetSentiment(int64_t run_id);
+  // Resumability query for Stage 2: candidate symbols in run_id with no
+  // sentiment row yet.
+  std::vector<std::string> CandidateSymbolsWithoutSentiment(int64_t run_id);
+
+  void InsertAdvisory(const Advisory& advisory);
+  std::vector<Advisory> GetAdvisories(int64_t run_id);
+
+ private:
+  explicit Store(std::unique_ptr<SQLite::Database> db);
+
+  std::unique_ptr<SQLite::Database> db_;
+};
+
+}  // namespace onyx

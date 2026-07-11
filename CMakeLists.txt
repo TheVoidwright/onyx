@@ -205,6 +205,7 @@ add_library(
   onyx_core STATIC
   src/domain/date.cc
   src/domain/enums.cc
+  src/data/store.cc
 )
 target_include_directories(onyx_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
 target_link_libraries(
@@ -233,7 +234,7 @@ target_compile_features(onyx PRIVATE cxx_std_23)
 # --- Tests ------------------------------------------------------------------
 enable_testing()
 
-add_executable(onyx_tests tests/date_test.cc)
+add_executable(onyx_tests tests/date_test.cc tests/store_test.cc)
 target_link_libraries(onyx_tests PRIVATE onyx_core GTest::gtest_main)
 target_compile_features(onyx_tests PRIVATE cxx_std_23)
 
