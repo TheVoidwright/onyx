@@ -1,0 +1,132 @@
+syntax = "proto3";
+
+package onyx.v1;
+
+enum Direction {
+  DIRECTION_UNSPECIFIED = 0;
+  DIRECTION_LONG = 1;
+  DIRECTION_SHORT = 2;
+}
+
+enum Timeframe {
+  TIMEFRAME_UNSPECIFIED = 0;
+  TIMEFRAME_DAILY = 1;
+  TIMEFRAME_WEEKLY = 2;
+}
+
+message Levels {
+  double entry_low = 1;
+  double entry_high = 2;
+  double stop = 3;
+  repeated double targets = 4;
+  double risk_reward = 5;
+  int32 hold_days_min = 6;
+  int32 hold_days_max = 7;
+}
+
+message Signal {
+  string type = 1;
+  Direction direction = 2;
+  double strength = 3;
+  Timeframe timeframe = 4;
+  string params_json = 5;
+}
+
+message Sentiment {
+  double polarity = 1;
+  double confidence = 2;
+  repeated string catalysts = 3;
+  string alignment = 4;
+}
+
+message IndicatorSnapshot {
+  double close = 1;
+  double sma20 = 2;
+  double sma50 = 3;
+  double sma200 = 4;
+  double rsi14 = 5;
+  double macd = 6;
+  double macd_signal = 7;
+  double macd_hist = 8;
+  double atr14 = 9;
+  double obv = 10;
+  double rvol = 11;
+  double avg_dollar_volume_20d = 12;
+}
+
+message MacroContext {
+  string trend_regime = 1;
+  double realized_vol_pct = 2;
+  string vol_regime = 3;
+  map<string, double> sector_relative_strength = 4;
+}
+
+message Candidate {
+  int64 id = 1;
+  string symbol = 2;
+  int32 rank = 3;
+  double score = 4;
+  Direction direction = 5;
+  Levels levels = 6;
+  repeated Signal signals = 7;
+  string promoting_signal = 8;
+  Sentiment sentiment = 9;
+  string advisory_md = 10;
+  string status = 11;
+}
+
+message RunInfo {
+  int64 run_id = 1;
+  string kind = 2;
+  string as_of_date = 3;
+  string config_hash = 4;
+  string code_version = 5;
+  string started_at = 6;
+}
+
+message ListRunsRequest {
+  int32 limit = 1;
+}
+
+message ListRunsResponse {
+  repeated RunInfo runs = 1;
+}
+
+message GetReportRequest {
+  optional int64 run_id = 1;
+}
+
+message Report {
+  RunInfo run = 1;
+  string markdown = 2;
+  repeated Candidate candidates = 3;
+}
+
+message GetCandidatesRequest {
+  int64 run_id = 1;
+}
+
+message GetCandidatesResponse {
+  repeated Candidate candidates = 1;
+}
+
+message AnalyzeSymbolRequest {
+  string symbol = 1;
+  optional string as_of_date = 2;
+}
+
+message SymbolAnalysis {
+  string symbol = 1;
+  string as_of_date = 2;
+  IndicatorSnapshot indicators = 3;
+  repeated Signal signals = 4;
+  Levels levels = 5;
+  MacroContext macro = 6;
+}
+
+service OnyxService {
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  rpc GetReport(GetReportRequest) returns (Report);
+  rpc GetCandidates(GetCandidatesRequest) returns (GetCandidatesResponse);
+  rpc AnalyzeSymbol(AnalyzeSymbolRequest) returns (SymbolAnalysis);
+}
