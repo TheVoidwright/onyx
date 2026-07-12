@@ -19,8 +19,8 @@ class PolygonProvider : public MarketDataProvider {
   PolygonProvider(std::string api_key, int requests_per_minute);
 
   // Reads POLYGON_API_KEY from the environment; defaults to 5 requests/min
-  // (the free-tier limit) if the caller doesn't override it. Config plumbing
-  // for the rpm value happens in a later wave.
+  // (the free-tier limit), or POLYGON_REQUESTS_PER_MINUTE if set to a
+  // positive integer.
   static std::expected<PolygonProvider, std::string> FromEnv();
 
   [[nodiscard]] Capabilities capabilities() const override;

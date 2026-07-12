@@ -1,5 +1,6 @@
 #include "onyx/data/polygon_provider.h"
 
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <string>
@@ -45,7 +46,16 @@ std::expected<PolygonProvider, std::string> PolygonProvider::FromEnv() {
   if (key == nullptr or std::string_view(key).empty()) {
     return std::unexpected("POLYGON_API_KEY is not set");
   }
-  return PolygonProvider(key, 5);
+  int requests_per_minute = 5;
+  if (const char* rpm = std::getenv("POLYGON_REQUESTS_PER_MINUTE"); rpm != nullptr) {
+    const std::string_view rpm_view(rpm);
+    int parsed = 0;
+    auto result = std::from_chars(rpm_view.data(), rpm_view.data() + rpm_view.size(), parsed);
+    if (result.ec == std::errc{} and parsed > 0) {
+      requests_per_minute = parsed;
+    }
+  }
+  return PolygonProvider(key, requests_per_minute);
 }
 
 Capabilities PolygonProvider::capabilities() const {

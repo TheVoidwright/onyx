@@ -44,7 +44,10 @@ class OnyxServiceImpl final : public onyx::v1::OnyxService::Service {
 
   grpc::Status ListRuns(grpc::ServerContext* /*context*/, const onyx::v1::ListRunsRequest* request,
                         onyx::v1::ListRunsResponse* response) override {
-    for (const Run& run : store_.ListRuns(request->limit())) {
+    // proto3 leaves an unset limit at 0, which would otherwise mean "no
+    // rows" once forwarded to Store::ListRuns' SQL LIMIT clause.
+    const int limit = request->limit() > 0 ? request->limit() : std::numeric_limits<int>::max();
+    for (const Run& run : store_.ListRuns(limit)) {
       *response->add_runs() = ToProto(run);
     }
     return grpc::Status::OK;
