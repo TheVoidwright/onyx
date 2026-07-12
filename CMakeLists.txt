@@ -301,7 +301,7 @@ gtest_discover_tests(onyx_tests)
 # onyx_ipc_tests links onyx_ipc (and therefore proto/gRPC) so the
 # domain<->proto mapper tests live in their own binary; onyx_tests stays free
 # of any proto dependency.
-add_executable(onyx_ipc_tests tests/proto_mappers_test.cc)
+add_executable(onyx_ipc_tests tests/proto_mappers_test.cc tests/onyx_service_test.cc)
 target_link_libraries(onyx_ipc_tests PRIVATE onyx_ipc GTest::gtest_main)
 target_include_directories(onyx_ipc_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(onyx_ipc_tests PRIVATE cxx_std_23)

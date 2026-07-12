@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <print>
 #include <thread>
 
@@ -38,146 +39,142 @@ std::optional<Run> FindRun(Store& store, int64_t run_id) {
   return std::nullopt;
 }
 
-class OnyxServiceImpl final : public onyx::v1::OnyxService::Service {
- public:
-  OnyxServiceImpl(Store& store, const Config& config) : store_(store), config_(config) {}
-
-  grpc::Status ListRuns(grpc::ServerContext* /*context*/, const onyx::v1::ListRunsRequest* request,
-                        onyx::v1::ListRunsResponse* response) override {
-    // proto3 leaves an unset limit at 0, which would otherwise mean "no
-    // rows" once forwarded to Store::ListRuns' SQL LIMIT clause.
-    const int limit = request->limit() > 0 ? request->limit() : std::numeric_limits<int>::max();
-    for (const Run& run : store_.ListRuns(limit)) {
-      *response->add_runs() = ToProto(run);
-    }
-    return grpc::Status::OK;
-  }
-
-  grpc::Status GetCandidates(grpc::ServerContext* /*context*/,
-                             const onyx::v1::GetCandidatesRequest* request,
-                             onyx::v1::GetCandidatesResponse* response) override {
-    for (const Candidate& candidate : store_.GetCandidates(request->run_id())) {
-      *response->add_candidates() = ToProto(candidate);
-    }
-    return grpc::Status::OK;
-  }
-
-  // markdown is empty for now: the Stage-3 report generator (W3b) lands at
-  // integration; RunInfo + candidates are already fully populated.
-  grpc::Status GetReport(grpc::ServerContext* /*context*/,
-                         const onyx::v1::GetReportRequest* request,
-                         onyx::v1::Report* response) override {
-    int64_t run_id = 0;
-    if (request->has_run_id()) {
-      run_id = request->run_id();
-    } else {
-      std::vector<Run> latest = store_.ListRuns(1);
-      if (latest.empty()) {
-        return {grpc::StatusCode::NOT_FOUND, "no runs recorded yet"};
-      }
-      run_id = latest.front().run_id;
-    }
-
-    std::optional<Run> run = FindRun(store_, run_id);
-    if (not run.has_value()) {
-      return {grpc::StatusCode::NOT_FOUND, "run not found: " + std::to_string(run_id)};
-    }
-
-    *response->mutable_run() = ToProto(*run);
-    response->set_markdown("");
-    for (const Candidate& candidate : store_.GetCandidates(run_id)) {
-      *response->add_candidates() = ToProto(candidate);
-    }
-    return grpc::Status::OK;
-  }
-
-  grpc::Status AnalyzeSymbol(grpc::ServerContext* /*context*/,
-                             const onyx::v1::AnalyzeSymbolRequest* request,
-                             onyx::v1::SymbolAnalysis* response) override {
-    Date as_of;
-    if (request->has_as_of_date()) {
-      std::expected<Date, std::string> parsed = DateFromIso(request->as_of_date());
-      if (not parsed.has_value()) {
-        return {grpc::StatusCode::INVALID_ARGUMENT, parsed.error()};
-      }
-      as_of = *parsed;
-    } else {
-      std::optional<Date> latest = store_.LatestBarDate();
-      if (not latest.has_value()) {
-        return {grpc::StatusCode::FAILED_PRECONDITION, "store has no bars yet"};
-      }
-      as_of = *latest;
-    }
-
-    std::expected<nlohmann::json, std::string> result =
-        pipeline::AnalyzeSymbol(store_, config_, request->symbol(), as_of);
-    if (not result.has_value()) {
-      return {grpc::StatusCode::NOT_FOUND, result.error()};
-    }
-    FillSymbolAnalysis(*result, *response);
-    return grpc::Status::OK;
-  }
-
- private:
-  static void FillSymbolAnalysis(const nlohmann::json& analysis, onyx::v1::SymbolAnalysis& out) {
-    out.set_symbol(analysis.at("symbol").get<std::string>());
-    out.set_as_of_date(analysis.at("as_of").get<std::string>());
-
-    const nlohmann::json& indicators = analysis.at("indicators");
-    onyx::v1::IndicatorSnapshot* proto_indicators = out.mutable_indicators();
-    proto_indicators->set_close(indicators.at("close").get<double>());
-    proto_indicators->set_sma20(indicators.at("sma20").get<double>());
-    proto_indicators->set_sma50(indicators.at("sma50").get<double>());
-    proto_indicators->set_sma200(indicators.at("sma200").get<double>());
-    proto_indicators->set_rsi14(indicators.at("rsi14").get<double>());
-    proto_indicators->set_macd(indicators.at("macd").get<double>());
-    proto_indicators->set_macd_signal(indicators.at("macd_signal").get<double>());
-    proto_indicators->set_macd_hist(indicators.at("macd_hist").get<double>());
-    proto_indicators->set_atr14(indicators.at("atr14").get<double>());
-    proto_indicators->set_obv(indicators.at("obv").get<double>());
-    proto_indicators->set_rvol(indicators.at("rvol").get<double>());
-    proto_indicators->set_avg_dollar_volume_20d(
-        indicators.at("avg_dollar_volume_20d").get<double>());
-
-    for (const nlohmann::json& signal : analysis.at("signals")) {
-      onyx::v1::Signal* proto_signal = out.add_signals();
-      proto_signal->set_type(signal.at("type").get<std::string>());
-      proto_signal->set_direction(signal.at("direction").get<std::string>() == "long"
-                                      ? onyx::v1::DIRECTION_LONG
-                                      : onyx::v1::DIRECTION_SHORT);
-      proto_signal->set_strength(signal.at("strength").get<double>());
-      proto_signal->set_timeframe(signal.at("timeframe").get<std::string>() == "daily"
-                                      ? onyx::v1::TIMEFRAME_DAILY
-                                      : onyx::v1::TIMEFRAME_WEEKLY);
-      proto_signal->set_params_json(signal.at("params").dump());
-    }
-
-    if (not analysis.at("levels").is_null()) {
-      const nlohmann::json& levels = analysis.at("levels");
-      onyx::v1::Levels* proto_levels = out.mutable_levels();
-      proto_levels->set_entry_low(levels.at("entry_low").get<double>());
-      proto_levels->set_entry_high(levels.at("entry_high").get<double>());
-      proto_levels->set_stop(levels.at("stop").get<double>());
-      for (const nlohmann::json& target : levels.at("targets")) {
-        proto_levels->add_targets(target.get<double>());
-      }
-      proto_levels->set_risk_reward(levels.at("risk_reward").get<double>());
-      proto_levels->set_hold_days_min(levels.at("hold_days_min").get<int>());
-      proto_levels->set_hold_days_max(levels.at("hold_days_max").get<int>());
-    }
-
-    const nlohmann::json& macro = analysis.at("macro");
-    onyx::v1::MacroContext* proto_macro = out.mutable_macro();
-    proto_macro->set_trend_regime(macro.at("trend_regime").get<std::string>());
-    proto_macro->set_realized_vol_pct(macro.at("realized_vol_pct").get<double>());
-    proto_macro->set_vol_regime(macro.at("vol_regime").get<std::string>());
-  }
-
-  Store& store_;
-  const Config& config_;
-};
-
 }  // namespace
+
+grpc::Status OnyxServiceImpl::ListRuns(grpc::ServerContext* /*context*/,
+                                       const onyx::v1::ListRunsRequest* request,
+                                       onyx::v1::ListRunsResponse* response) {
+  const std::lock_guard<std::mutex> lock(store_mutex_);
+  // proto3 leaves an unset limit at 0, which would otherwise mean "no
+  // rows" once forwarded to Store::ListRuns' SQL LIMIT clause.
+  const int limit = request->limit() > 0 ? request->limit() : std::numeric_limits<int>::max();
+  for (const Run& run : store_.ListRuns(limit)) {
+    *response->add_runs() = ToProto(run);
+  }
+  return grpc::Status::OK;
+}
+
+grpc::Status OnyxServiceImpl::GetCandidates(grpc::ServerContext* /*context*/,
+                                            const onyx::v1::GetCandidatesRequest* request,
+                                            onyx::v1::GetCandidatesResponse* response) {
+  const std::lock_guard<std::mutex> lock(store_mutex_);
+  for (const Candidate& candidate : store_.GetCandidates(request->run_id())) {
+    *response->add_candidates() = ToProto(candidate);
+  }
+  return grpc::Status::OK;
+}
+
+// markdown is empty for now: the Stage-3 report generator (W3b) lands at
+// integration; RunInfo + candidates are already fully populated.
+grpc::Status OnyxServiceImpl::GetReport(grpc::ServerContext* /*context*/,
+                                        const onyx::v1::GetReportRequest* request,
+                                        onyx::v1::Report* response) {
+  const std::lock_guard<std::mutex> lock(store_mutex_);
+  int64_t run_id = 0;
+  if (request->has_run_id()) {
+    run_id = request->run_id();
+  } else {
+    std::vector<Run> latest = store_.ListRuns(1);
+    if (latest.empty()) {
+      return {grpc::StatusCode::NOT_FOUND, "no runs recorded yet"};
+    }
+    run_id = latest.front().run_id;
+  }
+
+  std::optional<Run> run = FindRun(store_, run_id);
+  if (not run.has_value()) {
+    return {grpc::StatusCode::NOT_FOUND, "run not found: " + std::to_string(run_id)};
+  }
+
+  *response->mutable_run() = ToProto(*run);
+  response->set_markdown("");
+  for (const Candidate& candidate : store_.GetCandidates(run_id)) {
+    *response->add_candidates() = ToProto(candidate);
+  }
+  return grpc::Status::OK;
+}
+
+grpc::Status OnyxServiceImpl::AnalyzeSymbol(grpc::ServerContext* /*context*/,
+                                            const onyx::v1::AnalyzeSymbolRequest* request,
+                                            onyx::v1::SymbolAnalysis* response) {
+  const std::lock_guard<std::mutex> lock(store_mutex_);
+  Date as_of;
+  if (request->has_as_of_date()) {
+    std::expected<Date, std::string> parsed = DateFromIso(request->as_of_date());
+    if (not parsed.has_value()) {
+      return {grpc::StatusCode::INVALID_ARGUMENT, parsed.error()};
+    }
+    as_of = *parsed;
+  } else {
+    std::optional<Date> latest = store_.LatestBarDate();
+    if (not latest.has_value()) {
+      return {grpc::StatusCode::FAILED_PRECONDITION, "store has no bars yet"};
+    }
+    as_of = *latest;
+  }
+
+  std::expected<nlohmann::json, std::string> result =
+      pipeline::AnalyzeSymbol(store_, config_, request->symbol(), as_of);
+  if (not result.has_value()) {
+    return {grpc::StatusCode::NOT_FOUND, result.error()};
+  }
+  FillSymbolAnalysis(*result, *response);
+  return grpc::Status::OK;
+}
+
+void OnyxServiceImpl::FillSymbolAnalysis(const nlohmann::json& analysis,
+                                         onyx::v1::SymbolAnalysis& out) {
+  out.set_symbol(analysis.at("symbol").get<std::string>());
+  out.set_as_of_date(analysis.at("as_of").get<std::string>());
+
+  const nlohmann::json& indicators = analysis.at("indicators");
+  onyx::v1::IndicatorSnapshot* proto_indicators = out.mutable_indicators();
+  proto_indicators->set_close(indicators.at("close").get<double>());
+  proto_indicators->set_sma20(indicators.at("sma20").get<double>());
+  proto_indicators->set_sma50(indicators.at("sma50").get<double>());
+  proto_indicators->set_sma200(indicators.at("sma200").get<double>());
+  proto_indicators->set_rsi14(indicators.at("rsi14").get<double>());
+  proto_indicators->set_macd(indicators.at("macd").get<double>());
+  proto_indicators->set_macd_signal(indicators.at("macd_signal").get<double>());
+  proto_indicators->set_macd_hist(indicators.at("macd_hist").get<double>());
+  proto_indicators->set_atr14(indicators.at("atr14").get<double>());
+  proto_indicators->set_obv(indicators.at("obv").get<double>());
+  proto_indicators->set_rvol(indicators.at("rvol").get<double>());
+  proto_indicators->set_avg_dollar_volume_20d(indicators.at("avg_dollar_volume_20d").get<double>());
+
+  for (const nlohmann::json& signal : analysis.at("signals")) {
+    onyx::v1::Signal* proto_signal = out.add_signals();
+    proto_signal->set_type(signal.at("type").get<std::string>());
+    proto_signal->set_direction(signal.at("direction").get<std::string>() == "long"
+                                    ? onyx::v1::DIRECTION_LONG
+                                    : onyx::v1::DIRECTION_SHORT);
+    proto_signal->set_strength(signal.at("strength").get<double>());
+    proto_signal->set_timeframe(signal.at("timeframe").get<std::string>() == "daily"
+                                    ? onyx::v1::TIMEFRAME_DAILY
+                                    : onyx::v1::TIMEFRAME_WEEKLY);
+    proto_signal->set_params_json(signal.at("params").dump());
+  }
+
+  if (not analysis.at("levels").is_null()) {
+    const nlohmann::json& levels = analysis.at("levels");
+    onyx::v1::Levels* proto_levels = out.mutable_levels();
+    proto_levels->set_entry_low(levels.at("entry_low").get<double>());
+    proto_levels->set_entry_high(levels.at("entry_high").get<double>());
+    proto_levels->set_stop(levels.at("stop").get<double>());
+    for (const nlohmann::json& target : levels.at("targets")) {
+      proto_levels->add_targets(target.get<double>());
+    }
+    proto_levels->set_risk_reward(levels.at("risk_reward").get<double>());
+    proto_levels->set_hold_days_min(levels.at("hold_days_min").get<int>());
+    proto_levels->set_hold_days_max(levels.at("hold_days_max").get<int>());
+  }
+
+  const nlohmann::json& macro = analysis.at("macro");
+  onyx::v1::MacroContext* proto_macro = out.mutable_macro();
+  proto_macro->set_trend_regime(macro.at("trend_regime").get<std::string>());
+  proto_macro->set_realized_vol_pct(macro.at("realized_vol_pct").get<double>());
+  proto_macro->set_vol_regime(macro.at("vol_regime").get<std::string>());
+}
 
 std::expected<void, std::string> RunServer(const std::string& uds_path,
                                            const std::filesystem::path& db_path,
