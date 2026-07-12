@@ -104,7 +104,7 @@ TEST(ParseNewsTest, MapsFieldsAndParsesPublishedUtc) {
 
   const auto items = ParseNews(body, "AAPL");
 
-  ASSERT_EQ(items.size(), 2U);
+  ASSERT_EQ(items.size(), 3U);
   EXPECT_EQ(items[0].symbol, "AAPL");
   EXPECT_EQ(items[0].title, "Apple Unveils New Product Line");
   EXPECT_EQ(items[0].description, "Apple announced a new product line at its event today.");
@@ -115,6 +115,10 @@ TEST(ParseNewsTest, MapsFieldsAndParsesPublishedUtc) {
   // Second item has fractional seconds in published_utc.
   EXPECT_EQ(items[1].source, "Reuters");
   EXPECT_EQ(items[1].published_ts_ms, 1704273330500);
+
+  // Third item has a null "publisher" - must not throw, source defaults empty.
+  EXPECT_EQ(items[2].source, "");
+  EXPECT_EQ(items[2].title, "Apple Files New Patent");
 }
 
 TEST(ParseIsoUtcToMillisTest, ParsesWithAndWithoutFractionalSeconds) {

@@ -31,10 +31,21 @@
       "tickers": ["AAPL"],
       "description": "Apple reported quarterly earnings above analyst expectations.",
       "keywords": ["Apple", "Earnings"]
+    },
+    {
+      "id": "ghi-789",
+      "publisher": null,
+      "title": "Apple Files New Patent",
+      "author": "Anonymous Tipster",
+      "published_utc": "2024-01-04T08:00:00Z",
+      "article_url": "https://example.com/apple-patent",
+      "tickers": ["AAPL"],
+      "description": "Apple filed a new patent application.",
+      "keywords": ["Apple", "Patent"]
     }
   ],
   "status": "OK",
   "request_id": "mno345",
-  "count": 2,
+  "count": 3,
   "next_url": ""
 }

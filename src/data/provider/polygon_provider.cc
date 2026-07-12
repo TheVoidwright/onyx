@@ -80,8 +80,7 @@ std::expected<std::string, ProviderError> PolygonProvider::Get(const std::string
     return std::unexpected(ProviderError{.http_status = static_cast<int>(resp.status_code),
                                          .message = internal::ExtractErrorMessage(resp.text)});
   }
-  return std::unexpected(
-      ProviderError{.http_status = 429, .message = "rate limited after retries"});
+  std::unreachable();
 }
 
 std::expected<std::vector<DailyBar>, ProviderError> PolygonProvider::FetchBulkDaily(Date d) {

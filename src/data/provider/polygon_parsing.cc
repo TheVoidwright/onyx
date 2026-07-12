@@ -87,7 +87,10 @@ std::vector<NewsItem> ParseNews(const nlohmann::json& body, const std::string& s
     item.title = r.value("title", "");
     item.description = r.value("description", "");
     item.url = r.value("article_url", "");
-    item.source = r.value("publisher", nlohmann::json::object()).value("name", "");
+    const auto publisher_it = r.find("publisher");
+    item.source = (publisher_it != r.end() and not publisher_it->is_null())
+                      ? publisher_it->value("name", "")
+                      : "";
     items.push_back(std::move(item));
   }
   return items;

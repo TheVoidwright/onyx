@@ -1,6 +1,7 @@
 #include "onyx/data/store.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <utility>
 
 #include <SQLiteCpp/SQLiteCpp.h>
@@ -147,6 +148,10 @@ constexpr Migration kMigrations[] = {
         days_held INTEGER NOT NULL
       );
     )sql"},
+    // idx_bars_daily_symbol_date duplicated the bars_daily PRIMARY KEY index
+    // (symbol, date); drop it rather than editing migration 1, which has
+    // already run on dev databases.
+    {2, "DROP INDEX IF EXISTS idx_bars_daily_symbol_date;"},
 };
 
 void ApplyMigrations(SQLite::Database& db) {
@@ -155,9 +160,11 @@ void ApplyMigrations(SQLite::Database& db) {
       "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
 
   int current_version = 0;
-  SQLite::Statement version_query(db, "SELECT MAX(version) FROM schema_version");
-  if (version_query.executeStep() and not version_query.getColumn(0).isNull()) {
-    current_version = version_query.getColumn(0).getInt();
+  {
+    SQLite::Statement version_query(db, "SELECT MAX(version) FROM schema_version");
+    if (version_query.executeStep() and not version_query.getColumn(0).isNull()) {
+      current_version = version_query.getColumn(0).getInt();
+    }
   }
 
   for (const auto& migration : kMigrations) {
@@ -210,13 +217,13 @@ DailyBar RowToDailyBar(SQLite::Statement& row, const std::string& symbol) {
   return bar;
 }
 
-Signal RowToSignal(SQLite::Statement& row) {
+Signal RowToSignal(SQLite::Statement& row, int column_offset = 0) {
   Signal signal;
-  signal.type = row.getColumn(0).getString();
-  signal.direction = *DirectionFromString(row.getColumn(1).getString());
-  signal.strength = row.getColumn(2).getDouble();
-  signal.timeframe = *TimeframeFromString(row.getColumn(3).getString());
-  signal.params_json = row.getColumn(4).getString();
+  signal.type = row.getColumn(column_offset).getString();
+  signal.direction = *DirectionFromString(row.getColumn(column_offset + 1).getString());
+  signal.strength = row.getColumn(column_offset + 2).getDouble();
+  signal.timeframe = *TimeframeFromString(row.getColumn(column_offset + 3).getString());
+  signal.params_json = row.getColumn(column_offset + 4).getString();
   return signal;
 }
 
@@ -271,7 +278,7 @@ std::vector<DailyBar> Store::GetDailyBars(const std::string& symbol, Date as_of,
                          "WHERE symbol = ? AND date <= ? ORDER BY date DESC LIMIT ?");
   stmt.bind(1, symbol);
   stmt.bind(2, ToIso(as_of));
-  stmt.bind(3, lookback_bars);
+  stmt.bind(3, std::max(0, lookback_bars));
 
   std::vector<DailyBar> bars;
   while (stmt.executeStep()) {
@@ -522,6 +529,17 @@ int64_t Store::InsertCandidate(const Candidate& candidate) {
 }
 
 std::vector<Candidate> Store::GetCandidates(int64_t run_id) {
+  std::unordered_map<std::string, std::vector<Signal>> signals_by_symbol;
+  SQLite::Statement signals_stmt(
+      *db_,
+      "SELECT symbol, type, direction, strength, timeframe, params_json FROM signals "
+      "WHERE run_id = ? ORDER BY symbol, id");
+  signals_stmt.bind(1, run_id);
+  while (signals_stmt.executeStep()) {
+    const std::string symbol = signals_stmt.getColumn(0).getString();
+    signals_by_symbol[symbol].push_back(RowToSignal(signals_stmt, /*column_offset=*/1));
+  }
+
   SQLite::Statement stmt(*db_,
                          "SELECT id, symbol, rank, score, direction, entry_low, entry_high, "
                          "stop, targets_json, risk_reward, hold_days_min, hold_days_max, "
@@ -547,7 +565,9 @@ std::vector<Candidate> Store::GetCandidates(int64_t run_id) {
     candidate.levels.hold_days_max = stmt.getColumn(11).getInt();
     candidate.promoting_signal = stmt.getColumn(12).getString();
     candidate.status = stmt.getColumn(13).getString();
-    candidate.signals = GetSignals(run_id, candidate.symbol);
+    if (const auto it = signals_by_symbol.find(candidate.symbol); it != signals_by_symbol.end()) {
+      candidate.signals = it->second;
+    }
     result.push_back(std::move(candidate));
   }
   return result;
