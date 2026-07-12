@@ -39,6 +39,14 @@ class OnyxServiceImpl final : public onyx::v1::OnyxService::Service {
                              const onyx::v1::AnalyzeSymbolRequest* request,
                              onyx::v1::SymbolAnalysis* response) override;
 
+  grpc::Status GetOutcomes(grpc::ServerContext* context,
+                           const onyx::v1::GetOutcomesRequest* request,
+                           onyx::v1::GetOutcomesResponse* response) override;
+
+  grpc::Status RecordProvenance(grpc::ServerContext* context,
+                                const onyx::v1::RecordProvenanceRequest* request,
+                                onyx::v1::RecordProvenanceResponse* response) override;
+
  private:
   static void FillSymbolAnalysis(const nlohmann::json& analysis, onyx::v1::SymbolAnalysis& out);
 

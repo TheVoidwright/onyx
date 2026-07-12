@@ -152,6 +152,19 @@ constexpr Migration kMigrations[] = {
     // (symbol, date); drop it rather than editing migration 1, which has
     // already run on dev databases.
     {2, "DROP INDEX IF EXISTS idx_bars_daily_symbol_date;"},
+    {3, R"sql(
+      CREATE TABLE IF NOT EXISTS agent_provenance (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id INTEGER REFERENCES runs (run_id),
+        stage TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        args_json TEXT NOT NULL,
+        result_digest TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_provenance_run ON agent_provenance (run_id);
+    )sql"},
 };
 
 void ApplyMigrations(SQLite::Database& db) {
@@ -728,11 +741,18 @@ void Store::InsertOutcome(int64_t candidate_id, const std::string& result, doubl
   stmt.exec();
 }
 
-std::vector<Outcome> Store::ListOutcomes() {
-  SQLite::Statement stmt(*db_,
-                         "SELECT o.candidate_id, o.result, o.max_favorable, o.max_adverse, "
-                         "o.days_held, c.promoting_signal FROM outcomes o "
-                         "JOIN candidates c ON c.id = o.candidate_id ORDER BY o.candidate_id");
+std::vector<Outcome> Store::ListOutcomes(std::optional<int64_t> run_id) {
+  const std::string sql =
+      "SELECT o.candidate_id, o.result, o.max_favorable, o.max_adverse, o.days_held, "
+      "c.promoting_signal, c.symbol, c.run_id, r.as_of_date FROM outcomes o "
+      "JOIN candidates c ON c.id = o.candidate_id "
+      "JOIN runs r ON r.run_id = c.run_id" +
+      std::string(run_id.has_value() ? " WHERE c.run_id = ?" : "") + " ORDER BY o.candidate_id";
+  SQLite::Statement stmt(*db_, sql);
+  if (run_id.has_value()) {
+    stmt.bind(1, *run_id);
+  }
+
   std::vector<Outcome> result;
   while (stmt.executeStep()) {
     Outcome outcome;
@@ -742,7 +762,56 @@ std::vector<Outcome> Store::ListOutcomes() {
     outcome.max_adverse = stmt.getColumn(3).getDouble();
     outcome.days_held = stmt.getColumn(4).getInt();
     outcome.promoting_signal = stmt.getColumn(5).getString();
+    outcome.symbol = stmt.getColumn(6).getString();
+    outcome.run_id = stmt.getColumn(7).getInt64();
+    outcome.run_as_of = *DateFromIso(stmt.getColumn(8).getString());
     result.push_back(std::move(outcome));
+  }
+  return result;
+}
+
+void Store::AppendProvenance(const std::vector<ProvenanceRow>& records) {
+  SQLite::Transaction txn(*db_);
+  SQLite::Statement stmt(*db_,
+                         "INSERT INTO agent_provenance (run_id, stage, tool_name, args_json, "
+                         "result_digest, result_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+  for (const auto& record : records) {
+    stmt.reset();
+    // run_id 0 marks run-less provenance (e.g. research sessions); stored as
+    // NULL so the runs foreign key stays enforceable for real runs.
+    if (record.run_id == 0) {
+      stmt.bind(1);
+    } else {
+      stmt.bind(1, record.run_id);
+    }
+    stmt.bind(2, record.stage);
+    stmt.bind(3, record.tool_name);
+    stmt.bind(4, record.args_json);
+    stmt.bind(5, record.result_digest);
+    stmt.bind(6, record.result_json);
+    stmt.bind(7, record.created_at);
+    stmt.exec();
+  }
+  txn.commit();
+}
+
+std::vector<ProvenanceRow> Store::ListProvenance(int64_t run_id) {
+  SQLite::Statement stmt(*db_,
+                         "SELECT run_id, stage, tool_name, args_json, result_digest, "
+                         "result_json, created_at FROM agent_provenance WHERE run_id = ? "
+                         "ORDER BY id");
+  stmt.bind(1, run_id);
+  std::vector<ProvenanceRow> result;
+  while (stmt.executeStep()) {
+    ProvenanceRow row;
+    row.run_id = stmt.getColumn(0).getInt64();
+    row.stage = stmt.getColumn(1).getString();
+    row.tool_name = stmt.getColumn(2).getString();
+    row.args_json = stmt.getColumn(3).getString();
+    row.result_digest = stmt.getColumn(4).getString();
+    row.result_json = stmt.getColumn(5).getString();
+    row.created_at = stmt.getColumn(6).getString();
+    result.push_back(std::move(row));
   }
   return result;
 }

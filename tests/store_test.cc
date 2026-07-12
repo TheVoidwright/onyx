@@ -197,5 +197,77 @@ TEST_F(StoreTest, RunCreationAndListingRoundTrip) {
   EXPECT_EQ(limited[0].run_id, run2);
 }
 
+TEST_F(StoreTest, ProvenanceAppendAndListRoundTripsAndFiltersByRun) {
+  auto store = Store::Open(db_path_);
+  ASSERT_TRUE(store.has_value()) << store.error();
+
+  const int64_t run1 = store->CreateRun("scan", MakeDate(2026, 5, 1), "hashA", "v1.0.0");
+  const int64_t run2 = store->CreateRun("scan", MakeDate(2026, 5, 2), "hashB", "v1.0.0");
+
+  ProvenanceRow first;
+  first.run_id = run1;
+  first.stage = "sentiment";
+  first.tool_name = "web_search";
+  first.args_json = R"({"query":"AAPL news"})";
+  first.result_digest = "sha256:abc";
+  first.result_json = R"({"items":[]})";
+  first.created_at = "2026-05-01T10:00:00.000Z";
+
+  ProvenanceRow second;
+  second.run_id = run1;
+  second.stage = "advisory";
+  second.tool_name = "fetch_indicators";
+  second.args_json = R"({"symbol":"AAPL"})";
+  second.result_digest = "sha256:def";
+  second.result_json = R"({"rsi14":55.0})";
+  second.created_at = "2026-05-01T10:05:00.000Z";
+
+  ProvenanceRow other_run;
+  other_run.run_id = run2;
+  other_run.stage = "sentiment";
+  other_run.tool_name = "web_search";
+  other_run.args_json = R"({"query":"MSFT news"})";
+  other_run.result_digest = "sha256:ghi";
+  other_run.result_json = R"({"items":[]})";
+  other_run.created_at = "2026-05-02T10:00:00.000Z";
+
+  store->AppendProvenance({first, second, other_run});
+
+  const auto run1_rows = store->ListProvenance(run1);
+  ASSERT_EQ(run1_rows.size(), 2U);
+  EXPECT_EQ(run1_rows[0].stage, "sentiment");
+  EXPECT_EQ(run1_rows[0].tool_name, "web_search");
+  EXPECT_EQ(run1_rows[0].args_json, R"({"query":"AAPL news"})");
+  EXPECT_EQ(run1_rows[0].result_digest, "sha256:abc");
+  EXPECT_EQ(run1_rows[0].result_json, R"({"items":[]})");
+  EXPECT_EQ(run1_rows[0].created_at, "2026-05-01T10:00:00.000Z");
+  EXPECT_EQ(run1_rows[1].stage, "advisory");
+
+  const auto run2_rows = store->ListProvenance(run2);
+  ASSERT_EQ(run2_rows.size(), 1U);
+  EXPECT_EQ(run2_rows[0].tool_name, "web_search");
+  EXPECT_EQ(run2_rows[0].args_json, R"({"query":"MSFT news"})");
+}
+
+TEST_F(StoreTest, ProvenanceWithoutRunStoresNullRunIdDespiteForeignKey) {
+  auto store = Store::Open(db_path_);
+  ASSERT_TRUE(store.has_value()) << store.error();
+
+  const int64_t run = store->CreateRun("scan", MakeDate(2026, 5, 1), "hashA", "v1.0.0");
+
+  ProvenanceRow runless;
+  runless.run_id = 0;
+  runless.stage = "research";
+  runless.tool_name = "call_api";
+  runless.args_json = R"({"path":"/v2/aggs"})";
+  runless.result_digest = "sha256:xyz";
+  runless.result_json = R"({"results":[]})";
+  runless.created_at = "2026-05-03T09:00:00.000Z";
+
+  store->AppendProvenance({runless});
+
+  EXPECT_TRUE(store->ListProvenance(run).empty());
+}
+
 }  // namespace
 }  // namespace onyx

@@ -140,9 +140,8 @@ void WritePick(std::ostringstream& out, int position, const Advisory& advisory,
 
 }  // namespace
 
-std::expected<std::filesystem::path, std::string> WriteMarkdownReport(
-    Store& store, int64_t run_id, const MacroContext& macro,
-    const std::filesystem::path& output_dir) {
+std::expected<std::string, std::string> RenderMarkdownReport(Store& store, int64_t run_id,
+                                                             const MacroContext& macro) {
   const std::vector<Run> runs = store.ListRuns(std::numeric_limits<int>::max());
   const auto run_it =
       std::ranges::find_if(runs, [run_id](const Run& run) { return run.run_id == run_id; });
@@ -200,6 +199,24 @@ std::expected<std::filesystem::path, std::string> WriteMarkdownReport(
          "symbol (e.g. no news fetched or an LLM failure), so the pick rests on its technical "
          "signal alone.\n";
 
+  return out.str();
+}
+
+std::expected<std::filesystem::path, std::string> WriteMarkdownReport(
+    Store& store, int64_t run_id, const MacroContext& macro,
+    const std::filesystem::path& output_dir) {
+  const std::expected<std::string, std::string> markdown =
+      RenderMarkdownReport(store, run_id, macro);
+  if (not markdown.has_value()) {
+    return std::unexpected(markdown.error());
+  }
+
+  const std::vector<Run> runs = store.ListRuns(std::numeric_limits<int>::max());
+  const auto run_it =
+      std::ranges::find_if(runs, [run_id](const Run& run) { return run.run_id == run_id; });
+  const Run& run = *run_it;
+  const std::string as_of_iso = ToIso(run.as_of);
+
   std::error_code ec;
   std::filesystem::create_directories(output_dir, ec);
   if (ec) {
@@ -213,7 +230,7 @@ std::expected<std::filesystem::path, std::string> WriteMarkdownReport(
   if (not file) {
     return std::unexpected(fmt::format("failed to open {} for writing", report_path.string()));
   }
-  file << out.str();
+  file << *markdown;
   if (not file) {
     return std::unexpected(fmt::format("failed to write {}", report_path.string()));
   }

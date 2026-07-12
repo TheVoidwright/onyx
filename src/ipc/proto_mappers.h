@@ -16,9 +16,14 @@ onyx::v1::Levels ToProto(const Levels& levels);
 onyx::v1::Signal ToProto(const Signal& signal);
 onyx::v1::IndicatorSnapshot ToProto(const IndicatorSnapshot& snapshot);
 onyx::v1::MacroContext ToProto(const MacroContext& macro);
-// Sentiment and advisory_md are left at their proto defaults: neither Stage 2
-// sentiment nor Stage 3 advisories exist yet at Stage-1-only integration.
-onyx::v1::Candidate ToProto(const Candidate& candidate);
+// sentiment and advisory_md are left at their proto defaults when the
+// corresponding pointer is null (e.g. Stage 2/3 have not run yet for this
+// candidate's symbol).
+onyx::v1::Candidate ToProto(const Candidate& candidate, const SentimentRecord* sentiment = nullptr,
+                            const Advisory* advisory = nullptr);
 onyx::v1::RunInfo ToProto(const Run& run);
+onyx::v1::OutcomeRecord ToProto(const Outcome& outcome);
+
+ProvenanceRow FromProto(const onyx::v1::ProvenanceRecord& record);
 
 }  // namespace onyx::ipc

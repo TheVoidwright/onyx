@@ -92,8 +92,16 @@ class Store {
   std::vector<OpenCandidate> ListOpenCandidates();
   void InsertOutcome(int64_t candidate_id, const std::string& result, double max_favorable,
                      double max_adverse, int days_held);
-  // All persisted outcomes joined with their candidate's promoting signal.
-  std::vector<Outcome> ListOutcomes();
+  // All persisted outcomes joined with their candidate's promoting signal,
+  // symbol, run id, and run as-of date. When run_id is set, restricts to
+  // outcomes whose candidate belongs to that run.
+  std::vector<Outcome> ListOutcomes(std::optional<int64_t> run_id = std::nullopt);
+
+  // Batch-appends provenance rows (order preserved). Records are immutable
+  // once written - no update/delete, mirroring the audit-log use case.
+  void AppendProvenance(const std::vector<ProvenanceRow>& records);
+  // Provenance rows for run_id, oldest first.
+  std::vector<ProvenanceRow> ListProvenance(int64_t run_id);
 
  private:
   explicit Store(std::unique_ptr<SQLite::Database> db);

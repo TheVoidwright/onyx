@@ -77,7 +77,8 @@ onyx::v1::MacroContext ToProto(const MacroContext& macro) {
   return proto;
 }
 
-onyx::v1::Candidate ToProto(const Candidate& candidate) {
+onyx::v1::Candidate ToProto(const Candidate& candidate, const SentimentRecord* sentiment,
+                            const Advisory* advisory) {
   onyx::v1::Candidate proto;
   proto.set_id(candidate.id);
   proto.set_symbol(candidate.symbol);
@@ -89,7 +90,16 @@ onyx::v1::Candidate ToProto(const Candidate& candidate) {
     *proto.add_signals() = ToProto(signal);
   }
   proto.set_promoting_signal(candidate.promoting_signal);
-  proto.set_advisory_md("");
+  if (sentiment != nullptr) {
+    onyx::v1::Sentiment* proto_sentiment = proto.mutable_sentiment();
+    proto_sentiment->set_polarity(sentiment->polarity);
+    proto_sentiment->set_confidence(sentiment->confidence);
+    for (const std::string& catalyst : sentiment->catalysts) {
+      proto_sentiment->add_catalysts(catalyst);
+    }
+    proto_sentiment->set_alignment(ToString(sentiment->alignment));
+  }
+  proto.set_advisory_md(advisory != nullptr ? advisory->narrative_md : "");
   proto.set_status(candidate.status);
   return proto;
 }
@@ -103,6 +113,32 @@ onyx::v1::RunInfo ToProto(const Run& run) {
   proto.set_code_version(run.code_version);
   proto.set_started_at(run.started_at);
   return proto;
+}
+
+onyx::v1::OutcomeRecord ToProto(const Outcome& outcome) {
+  onyx::v1::OutcomeRecord proto;
+  proto.set_candidate_id(outcome.candidate_id);
+  proto.set_symbol(outcome.symbol);
+  proto.set_result(outcome.result);
+  proto.set_max_favorable(outcome.max_favorable);
+  proto.set_max_adverse(outcome.max_adverse);
+  proto.set_days_held(outcome.days_held);
+  proto.set_promoting_signal(outcome.promoting_signal);
+  proto.set_run_id(outcome.run_id);
+  proto.set_run_as_of_date(ToIso(outcome.run_as_of));
+  return proto;
+}
+
+ProvenanceRow FromProto(const onyx::v1::ProvenanceRecord& record) {
+  ProvenanceRow row;
+  row.run_id = record.run_id();
+  row.stage = record.stage();
+  row.tool_name = record.tool_name();
+  row.args_json = record.args_json();
+  row.result_digest = record.result_digest();
+  row.result_json = record.result_json();
+  row.created_at = record.created_at();
+  return row;
 }
 
 }  // namespace onyx::ipc

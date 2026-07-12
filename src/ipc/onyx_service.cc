@@ -9,6 +9,7 @@
 #include <mutex>
 #include <print>
 #include <thread>
+#include <unordered_map>
 
 #include "ipc/proto_mappers.h"
 #include <grpcpp/grpcpp.h>
@@ -18,6 +19,8 @@
 #include "onyx/data/store.h"
 #include "onyx/domain/date.h"
 #include "onyx/pipeline/analyze_symbol.h"
+#include "onyx/quant/macro.h"
+#include "onyx/report/report.h"
 #include "onyx/v1/onyx.grpc.pb.h"
 
 namespace onyx::ipc {
@@ -39,6 +42,24 @@ std::optional<Run> FindRun(Store& store, int64_t run_id) {
   return std::nullopt;
 }
 
+std::unordered_map<std::string, const SentimentRecord*> IndexSentimentBySymbol(
+    const std::vector<SentimentRecord>& records) {
+  std::unordered_map<std::string, const SentimentRecord*> result;
+  for (const SentimentRecord& record : records) {
+    result[record.symbol] = &record;
+  }
+  return result;
+}
+
+std::unordered_map<std::string, const Advisory*> IndexAdvisoryBySymbol(
+    const std::vector<Advisory>& advisories) {
+  std::unordered_map<std::string, const Advisory*> result;
+  for (const Advisory& advisory : advisories) {
+    result[advisory.symbol] = &advisory;
+  }
+  return result;
+}
+
 }  // namespace
 
 grpc::Status OnyxServiceImpl::ListRuns(grpc::ServerContext* /*context*/,
@@ -58,14 +79,20 @@ grpc::Status OnyxServiceImpl::GetCandidates(grpc::ServerContext* /*context*/,
                                             const onyx::v1::GetCandidatesRequest* request,
                                             onyx::v1::GetCandidatesResponse* response) {
   const std::lock_guard<std::mutex> lock(store_mutex_);
+  const std::vector<SentimentRecord> sentiment = store_.GetSentiment(request->run_id());
+  const std::vector<Advisory> advisories = store_.GetAdvisories(request->run_id());
+  const auto sentiment_by_symbol = IndexSentimentBySymbol(sentiment);
+  const auto advisory_by_symbol = IndexAdvisoryBySymbol(advisories);
   for (const Candidate& candidate : store_.GetCandidates(request->run_id())) {
-    *response->add_candidates() = ToProto(candidate);
+    const auto sentiment_it = sentiment_by_symbol.find(candidate.symbol);
+    const auto advisory_it = advisory_by_symbol.find(candidate.symbol);
+    *response->add_candidates() = ToProto(
+        candidate, sentiment_it == sentiment_by_symbol.end() ? nullptr : sentiment_it->second,
+        advisory_it == advisory_by_symbol.end() ? nullptr : advisory_it->second);
   }
   return grpc::Status::OK;
 }
 
-// markdown is empty for now: the Stage-3 report generator (W3b) lands at
-// integration; RunInfo + candidates are already fully populated.
 grpc::Status OnyxServiceImpl::GetReport(grpc::ServerContext* /*context*/,
                                         const onyx::v1::GetReportRequest* request,
                                         onyx::v1::Report* response) {
@@ -87,9 +114,22 @@ grpc::Status OnyxServiceImpl::GetReport(grpc::ServerContext* /*context*/,
   }
 
   *response->mutable_run() = ToProto(*run);
-  response->set_markdown("");
+
+  const MacroContext macro = quant::ComputeMacroContext(store_, run->as_of, config_.macro);
+  const std::expected<std::string, std::string> markdown =
+      report::RenderMarkdownReport(store_, run_id, macro);
+  response->set_markdown(markdown.value_or(""));
+
+  const std::vector<SentimentRecord> sentiment = store_.GetSentiment(run_id);
+  const std::vector<Advisory> advisories = store_.GetAdvisories(run_id);
+  const auto sentiment_by_symbol = IndexSentimentBySymbol(sentiment);
+  const auto advisory_by_symbol = IndexAdvisoryBySymbol(advisories);
   for (const Candidate& candidate : store_.GetCandidates(run_id)) {
-    *response->add_candidates() = ToProto(candidate);
+    const auto sentiment_it = sentiment_by_symbol.find(candidate.symbol);
+    const auto advisory_it = advisory_by_symbol.find(candidate.symbol);
+    *response->add_candidates() = ToProto(
+        candidate, sentiment_it == sentiment_by_symbol.end() ? nullptr : sentiment_it->second,
+        advisory_it == advisory_by_symbol.end() ? nullptr : advisory_it->second);
   }
   return grpc::Status::OK;
 }
@@ -174,6 +214,31 @@ void OnyxServiceImpl::FillSymbolAnalysis(const nlohmann::json& analysis,
   proto_macro->set_trend_regime(macro.at("trend_regime").get<std::string>());
   proto_macro->set_realized_vol_pct(macro.at("realized_vol_pct").get<double>());
   proto_macro->set_vol_regime(macro.at("vol_regime").get<std::string>());
+}
+
+grpc::Status OnyxServiceImpl::GetOutcomes(grpc::ServerContext* /*context*/,
+                                          const onyx::v1::GetOutcomesRequest* request,
+                                          onyx::v1::GetOutcomesResponse* response) {
+  const std::lock_guard<std::mutex> lock(store_mutex_);
+  const std::optional<int64_t> run_id =
+      request->has_run_id() ? std::optional<int64_t>(request->run_id()) : std::nullopt;
+  for (const Outcome& outcome : store_.ListOutcomes(run_id)) {
+    *response->add_outcomes() = ToProto(outcome);
+  }
+  return grpc::Status::OK;
+}
+
+grpc::Status OnyxServiceImpl::RecordProvenance(grpc::ServerContext* /*context*/,
+                                               const onyx::v1::RecordProvenanceRequest* request,
+                                               onyx::v1::RecordProvenanceResponse* /*response*/) {
+  const std::lock_guard<std::mutex> lock(store_mutex_);
+  std::vector<ProvenanceRow> rows;
+  rows.reserve(static_cast<std::size_t>(request->records_size()));
+  for (const onyx::v1::ProvenanceRecord& record : request->records()) {
+    rows.push_back(FromProto(record));
+  }
+  store_.AppendProvenance(rows);
+  return grpc::Status::OK;
 }
 
 std::expected<void, std::string> RunServer(const std::string& uds_path,

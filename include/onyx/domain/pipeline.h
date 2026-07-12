@@ -51,7 +51,7 @@ struct Advisory {
 };
 
 // A persisted walk-forward outcome joined with its candidate's promoting
-// signal (empty on paths that do not join, e.g. plain inserts).
+// signal, symbol, run id, and run as-of date.
 struct Outcome {
   int64_t candidate_id;
   std::string result;
@@ -59,6 +59,9 @@ struct Outcome {
   double max_adverse;
   int days_held;
   std::string promoting_signal;
+  std::string symbol;
+  int64_t run_id;
+  Date run_as_of;
 };
 
 // A candidate still eligible for outcome evaluation, paired with its run's
@@ -66,6 +69,18 @@ struct Outcome {
 struct OpenCandidate {
   Candidate candidate;
   Date run_as_of;
+};
+
+// One agent tool invocation recorded by the sidecar's PostToolUse hook,
+// mirroring proto.ProvenanceRecord (see proto/onyx/v1/onyx.proto).
+struct ProvenanceRow {
+  int64_t run_id;
+  std::string stage;
+  std::string tool_name;
+  std::string args_json;
+  std::string result_digest;
+  std::string result_json;
+  std::string created_at;
 };
 
 }  // namespace onyx
