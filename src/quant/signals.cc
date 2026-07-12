@@ -13,7 +13,7 @@ namespace {
 
 double Clamp01(double value) { return std::clamp(value, 0.0, 1.0); }
 
-bool IsFinite(double value) { return not std::isnan(value); }
+bool IsUsable(double value) { return std::isfinite(value); }
 
 // Cross detectors (SMA cross, MACD cross) scan backward from the latest bar
 // over the last `recency_bars` sessions and return on the first (i.e. most
@@ -29,7 +29,7 @@ std::optional<Signal> DetectSmaCross(const std::vector<double>& fast,
   if (latest < 1) {
     return std::nullopt;
   }
-  if (not IsFinite(atr14[static_cast<size_t>(latest)]) or
+  if (not IsUsable(atr14[static_cast<size_t>(latest)]) or
       atr14[static_cast<size_t>(latest)] <= 0.0) {
     return std::nullopt;
   }
@@ -40,9 +40,9 @@ std::optional<Signal> DetectSmaCross(const std::vector<double>& fast,
     if (prev < 0) {
       break;
     }
-    if (not IsFinite(fast[static_cast<size_t>(j)]) or not IsFinite(slow[static_cast<size_t>(j)]) or
-        not IsFinite(fast[static_cast<size_t>(prev)]) or
-        not IsFinite(slow[static_cast<size_t>(prev)])) {
+    if (not IsUsable(fast[static_cast<size_t>(j)]) or not IsUsable(slow[static_cast<size_t>(j)]) or
+        not IsUsable(fast[static_cast<size_t>(prev)]) or
+        not IsUsable(slow[static_cast<size_t>(prev)])) {
       break;  // further back is warm-up NaN too.
     }
 
@@ -78,7 +78,7 @@ std::optional<Signal> DetectRsiReversal(std::span<const DailyBar> bars_ascending
                                         double rsi_low, double rsi_high) {
   const int n = static_cast<int>(bars_ascending.size());
   const int latest = n - 1;
-  if (latest < 1 or not IsFinite(rsi14[static_cast<size_t>(latest)])) {
+  if (latest < 1 or not IsUsable(rsi14[static_cast<size_t>(latest)])) {
     return std::nullopt;
   }
 
@@ -92,7 +92,7 @@ std::optional<Signal> DetectRsiReversal(std::span<const DailyBar> bars_ascending
   double rsi_max = -std::numeric_limits<double>::infinity();
   for (int i = window_start; i <= latest; ++i) {
     const double value = rsi14[static_cast<size_t>(i)];
-    if (not IsFinite(value)) {
+    if (not IsUsable(value)) {
       continue;
     }
     rsi_min = std::min(rsi_min, value);
@@ -134,8 +134,8 @@ bool HistogramExpanding(const std::vector<double>& macd_hist, int latest, int ex
   for (int i = 0; i < expansion_bars; ++i) {
     const int a = latest - i;
     const int b = a - 1;
-    if (b < 0 or not IsFinite(macd_hist[static_cast<size_t>(a)]) or
-        not IsFinite(macd_hist[static_cast<size_t>(b)])) {
+    if (b < 0 or not IsUsable(macd_hist[static_cast<size_t>(a)]) or
+        not IsUsable(macd_hist[static_cast<size_t>(b)])) {
       return false;
     }
     const bool step_ok =
@@ -158,7 +158,7 @@ std::optional<Signal> DetectMacdCross(const std::vector<double>& macd,
   if (latest < 1) {
     return std::nullopt;
   }
-  if (not IsFinite(atr14[static_cast<size_t>(latest)]) or
+  if (not IsUsable(atr14[static_cast<size_t>(latest)]) or
       atr14[static_cast<size_t>(latest)] <= 0.0) {
     return std::nullopt;
   }
@@ -169,10 +169,10 @@ std::optional<Signal> DetectMacdCross(const std::vector<double>& macd,
     if (prev < 0) {
       break;
     }
-    if (not IsFinite(macd[static_cast<size_t>(j)]) or
-        not IsFinite(macd_signal[static_cast<size_t>(j)]) or
-        not IsFinite(macd[static_cast<size_t>(prev)]) or
-        not IsFinite(macd_signal[static_cast<size_t>(prev)])) {
+    if (not IsUsable(macd[static_cast<size_t>(j)]) or
+        not IsUsable(macd_signal[static_cast<size_t>(j)]) or
+        not IsUsable(macd[static_cast<size_t>(prev)]) or
+        not IsUsable(macd_signal[static_cast<size_t>(prev)])) {
       break;
     }
 
@@ -216,7 +216,7 @@ std::optional<Signal> DetectVolumeAnomaly(std::span<const DailyBar> bars_ascendi
   if (latest < 1) {
     return std::nullopt;
   }
-  if (not IsFinite(rvol[static_cast<size_t>(latest)]) or
+  if (not IsUsable(rvol[static_cast<size_t>(latest)]) or
       rvol[static_cast<size_t>(latest)] < threshold) {
     return std::nullopt;
   }
@@ -230,8 +230,8 @@ std::optional<Signal> DetectVolumeAnomaly(std::span<const DailyBar> bars_ascendi
   }
 
   const int slope_start = latest - slope_bars;
-  if (slope_start < 0 or not IsFinite(obv[static_cast<size_t>(slope_start)]) or
-      not IsFinite(obv[static_cast<size_t>(latest)])) {
+  if (slope_start < 0 or not IsUsable(obv[static_cast<size_t>(slope_start)]) or
+      not IsUsable(obv[static_cast<size_t>(latest)])) {
     return std::nullopt;
   }
   const double obv_slope = obv[static_cast<size_t>(latest)] - obv[static_cast<size_t>(slope_start)];
@@ -265,7 +265,7 @@ std::optional<Signal> DetectSrBreakout(std::span<const DailyBar> bars_ascending,
   if (latest < 1) {
     return std::nullopt;
   }
-  if (not IsFinite(rvol[static_cast<size_t>(latest)]) or
+  if (not IsUsable(rvol[static_cast<size_t>(latest)]) or
       rvol[static_cast<size_t>(latest)] < threshold) {
     return std::nullopt;
   }
@@ -321,13 +321,13 @@ std::optional<Signal> DetectSrBounce(std::span<const DailyBar> bars_ascending,
                                      double touch_atr_mult, double atr14_latest) {
   const int n = static_cast<int>(bars_ascending.size());
   const int latest = n - 1;
-  if (latest < 0) {
+  if (latest < 1) {
     return std::nullopt;
   }
-  if (not IsFinite(rvol[static_cast<size_t>(latest)])) {
+  if (not IsUsable(rvol[static_cast<size_t>(latest)])) {
     return std::nullopt;
   }
-  if (not IsFinite(atr14_latest) or atr14_latest <= 0.0) {
+  if (not IsUsable(atr14_latest) or atr14_latest <= 0.0) {
     return std::nullopt;
   }
 
@@ -335,20 +335,21 @@ std::optional<Signal> DetectSrBounce(std::span<const DailyBar> bars_ascending,
   const double low_latest = bars_ascending[static_cast<size_t>(latest)].low;
   const double high_latest = bars_ascending[static_cast<size_t>(latest)].high;
   const double close_latest = bars_ascending[static_cast<size_t>(latest)].close;
+  const double close_prev = bars_ascending[static_cast<size_t>(latest - 1)].close;
 
   const SrZone* best_long = nullptr;
   const SrZone* best_short = nullptr;
   for (const auto& zone : zones) {
     const bool touched_low =
         low_latest <= zone.high + tolerance and low_latest >= zone.low - tolerance;
-    if (touched_low and close_latest > zone.high) {
+    if (touched_low and close_latest > zone.high and close_prev > zone.high) {
       if (best_long == nullptr or zone.high > best_long->high) {
         best_long = &zone;
       }
     }
     const bool touched_high =
         high_latest >= zone.low - tolerance and high_latest <= zone.high + tolerance;
-    if (touched_high and close_latest < zone.low) {
+    if (touched_high and close_latest < zone.low and close_prev < zone.low) {
       if (best_short == nullptr or zone.low < best_short->low) {
         best_short = &zone;
       }

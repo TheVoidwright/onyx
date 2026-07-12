@@ -135,7 +135,10 @@ std::vector<DailyBar> SrBreakoutFixture(double last_bar_volume) {
 
 // Same oscillation as SrBreakoutFixture but stopping right at the approach
 // to the support zone; the final bar's low/high/close are overridden to
-// control the touch-and-close-back-above (or not) condition explicitly.
+// control the touch-and-close-back-above (or not) condition explicitly. The
+// second-to-last bar's close (~97.9, well above the support zone) makes this
+// a clean bounce: the prior close already sits above the zone before the
+// dip-and-recover.
 std::vector<DailyBar> SrBounceFixture(double last_close, double last_high, double last_low) {
   const std::vector<std::pair<int, double>> keypoints = {
       {0, 95.0}, {6, 110.0}, {12, 94.7}, {18, 110.3}, {24, 95.2}, {30, 109.8}, {36, 95.5},
@@ -144,6 +147,22 @@ std::vector<DailyBar> SrBounceFixture(double last_close, double last_high, doubl
   bars.back().close = last_close;
   bars.back().high = last_high;
   bars.back().low = last_low;
+  return bars;
+}
+
+// Same shape as SrBounceFixture, but additionally overrides the
+// second-to-last bar's close to sit at/inside the zone (rather than cleanly
+// above it), and the final bar's volume to clear rvol_breakout_threshold.
+// This constructs a marginal breakout-shaped bar: the prior close was still
+// inside the zone, so this is a genuine sr_breakout, and the final bar's low
+// also happens to fall within the touch band that (pre-fix) would make
+// sr_bounce fire on the same bar/zone too.
+std::vector<DailyBar> SrBreakoutShapedTouchFixture(double prior_close, double last_close,
+                                                   double last_high, double last_low,
+                                                   double last_bar_volume) {
+  auto bars = SrBounceFixture(last_close, last_high, last_low);
+  bars[bars.size() - 2].close = prior_close;
+  bars.back().volume = last_bar_volume;
   return bars;
 }
 
@@ -349,6 +368,28 @@ TEST(DetectSignalsTest, SrBounceDoesNotTriggerWithoutCloseBackAboveZone) {
                                     config.zone_merge_atr_mult, series.atr14.back());
   const auto signals = DetectSignals(bars, series, zones, config);
   EXPECT_EQ(FindSignal(signals, "sr_bounce"), nullptr);
+}
+
+// Marginal bar: the prior close (94.5) still sits inside the support zone
+// [94.4, 94.9], so this is a genuine sr_breakout (prior close <= zone.high,
+// current close above it). The same bar's low (94.6) also falls within
+// sr_bounce's touch band around the zone, so pre-fix this used to co-fire
+// sr_bounce on the same zone/event too. The prior-inside-zone gate must
+// suppress sr_bounce here while leaving sr_breakout unaffected.
+TEST(DetectSignalsTest, SrBounceDoesNotCoFireWithBreakoutOnMarginalBar) {
+  const auto bars = SrBreakoutShapedTouchFixture(/*prior_close=*/94.5, /*last_close=*/96.0,
+                                                 /*last_high=*/96.5, /*last_low=*/94.6,
+                                                 /*last_bar_volume=*/2'000'000.0);
+  const auto series = ComputeIndicators(bars);
+  const SignalConfig config;
+  const auto zones = ComputeSrZones(bars, config.pivot_k, config.pivot_window,
+                                    config.zone_merge_atr_mult, series.atr14.back());
+  const auto signals = DetectSignals(bars, series, zones, config);
+
+  EXPECT_EQ(FindSignal(signals, "sr_bounce"), nullptr);
+  const Signal* breakout = FindSignal(signals, "sr_breakout");
+  ASSERT_NE(breakout, nullptr);
+  EXPECT_EQ(breakout->direction, Direction::kLong);
 }
 
 }  // namespace
