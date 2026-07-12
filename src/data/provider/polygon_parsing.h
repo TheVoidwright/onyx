@@ -33,6 +33,14 @@ TickersPage ParseTickersPage(const nlohmann::json& body);
 // divisor applied to pre-split prices) going forward through the split.
 std::vector<Split> ParseSplits(const nlohmann::json& body);
 
+// One page of the bulk splits-since-date feed (paginated via next_url, same
+// shape as ParseTickersPage). Reuses ParseSplits' field mapping.
+struct SplitsPage {
+  std::vector<Split> splits;
+  std::string next_url;  // empty when the response has no next_url
+};
+SplitsPage ParseSplitsPage(const nlohmann::json& body);
+
 std::vector<NewsItem> ParseNews(const nlohmann::json& body, const std::string& symbol);
 
 // Endpoint/query helpers, factored out for unit testing without HTTP.

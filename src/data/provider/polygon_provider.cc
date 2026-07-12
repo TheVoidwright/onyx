@@ -141,6 +141,28 @@ std::expected<std::vector<Split>, ProviderError> PolygonProvider::FetchSplits(
   return ParseOrError(*body, internal::ParseSplits);
 }
 
+std::expected<std::vector<Split>, ProviderError> PolygonProvider::FetchSplitsSince(Date since) {
+  std::vector<Split> splits;
+  std::string url = std::string(kBaseUrl) +
+                    "/v3/reference/splits?execution_date.gte=" + ToIso(since) + "&limit=1000";
+
+  while (not url.empty()) {
+    auto body = Get(url);
+    if (not body) {
+      return std::unexpected(body.error());
+    }
+    auto page =
+        ParseOrError(*body, [](const nlohmann::json& j) { return internal::ParseSplitsPage(j); });
+    if (not page) {
+      return std::unexpected(page.error());
+    }
+    splits.insert(splits.end(), std::make_move_iterator(page->splits.begin()),
+                  std::make_move_iterator(page->splits.end()));
+    url = page->next_url;
+  }
+  return splits;
+}
+
 std::expected<std::vector<NewsItem>, ProviderError> PolygonProvider::FetchNews(
     const std::string& symbol, Date since) {
   const std::string url = std::string(kBaseUrl) + "/v2/reference/news?ticker=" + symbol +

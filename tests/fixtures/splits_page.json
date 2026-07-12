@@ -1,0 +1,19 @@
+{
+  "results": [
+    {
+      "execution_date": "2020-08-31",
+      "split_from": 1,
+      "split_to": 4,
+      "ticker": "AAPL"
+    },
+    {
+      "execution_date": "2022-07-20",
+      "split_from": 20,
+      "split_to": 1,
+      "ticker": "GOOGL"
+    }
+  ],
+  "status": "OK",
+  "request_id": "mno345",
+  "next_url": "https://api.polygon.io/v3/reference/splits?cursor=xyz789"
+}

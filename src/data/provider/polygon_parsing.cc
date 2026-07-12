@@ -78,6 +78,10 @@ std::vector<Split> ParseSplits(const nlohmann::json& body) {
   return splits;
 }
 
+SplitsPage ParseSplitsPage(const nlohmann::json& body) {
+  return SplitsPage{.splits = ParseSplits(body), .next_url = body.value("next_url", "")};
+}
+
 std::vector<NewsItem> ParseNews(const nlohmann::json& body, const std::string& symbol) {
   std::vector<NewsItem> items;
   for (const auto& r : body.value("results", nlohmann::json::array())) {

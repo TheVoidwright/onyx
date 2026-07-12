@@ -99,6 +99,28 @@ TEST(ParseSplitsTest, ComputesRatioAsSplitToOverSplitFrom) {
   EXPECT_DOUBLE_EQ(splits[2].ratio, 0.05);
 }
 
+TEST(ParseSplitsPageTest, MapsSplitsAndCapturesNextUrl) {
+  const auto body = LoadFixture("splits_page.json");
+
+  const auto page = ParseSplitsPage(body);
+
+  ASSERT_EQ(page.splits.size(), 2U);
+  EXPECT_EQ(page.splits[0].symbol, "AAPL");
+  EXPECT_DOUBLE_EQ(page.splits[0].ratio, 4.0);
+  EXPECT_EQ(page.splits[1].symbol, "GOOGL");
+  EXPECT_DOUBLE_EQ(page.splits[1].ratio, 0.05);
+  EXPECT_EQ(page.next_url, "https://api.polygon.io/v3/reference/splits?cursor=xyz789");
+}
+
+TEST(ParseSplitsPageTest, EmptyNextUrlWhenAbsent) {
+  const auto body = LoadFixture("splits.json");
+
+  const auto page = ParseSplitsPage(body);
+
+  ASSERT_EQ(page.splits.size(), 3U);
+  EXPECT_EQ(page.next_url, "");
+}
+
 TEST(ParseNewsTest, MapsFieldsAndParsesPublishedUtc) {
   const auto body = LoadFixture("news.json");
 

@@ -45,6 +45,11 @@ class MarketDataProvider {
   virtual std::expected<std::vector<Split>, ProviderError> FetchSplits(
       const std::string& symbol) = 0;
 
+  // Bulk split feed: every split with execution date >= since, across all
+  // symbols. Lets weekly refresh discover new splits without a per-symbol
+  // call for each of ~1000 universe symbols.
+  virtual std::expected<std::vector<Split>, ProviderError> FetchSplitsSince(Date since) = 0;
+
   virtual std::expected<std::vector<NewsItem>, ProviderError> FetchNews(const std::string& symbol,
                                                                         Date since) = 0;
 };
