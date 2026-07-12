@@ -4,3 +4,4 @@ build/
 *.sqlite-*
 .DS_Store
 .claude/settings.local.json
+compile_commands.json
