@@ -1,8 +1,11 @@
 #include <algorithm>
+#include <atomic>
+#include <csignal>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <iostream>
 #include <limits>
 #include <optional>
 #include <print>
@@ -13,6 +16,7 @@
 
 #include "onyx/agent/grpc_agent_gateway.h"
 #include "onyx/agent/sidecar_process.h"
+#include "onyx/cli/research_repl.h"
 #include "onyx/core/config.h"
 #include "onyx/data/polygon_provider.h"
 #include "onyx/data/store.h"
@@ -237,6 +241,60 @@ int RunAnalyzeCommand(const std::string& db_path, const std::string& config_path
   return 0;
 }
 
+std::atomic<onyx::cli::ResearchRepl*> g_active_repl{nullptr};
+
+void HandleResearchSigint(int /*signum*/) {
+  if (onyx::cli::ResearchRepl* repl = g_active_repl.load()) {
+    repl->RequestInterrupt();
+  }
+}
+
+int RunResearchCommand(const std::string& db_path, const std::string& config_path,
+                       const std::string& resume_session_id) {
+  auto config = onyx::LoadConfig(config_path);
+  if (not config.has_value()) {
+    std::println(stderr, "onyx research: {}", config.error());
+    return 1;
+  }
+  auto store = onyx::Store::Open(db_path);
+  if (not store.has_value()) {
+    std::println(stderr, "onyx research: {}", store.error());
+    return 1;
+  }
+
+  auto core_server = onyx::ipc::StartServer(*store, *config, config->agent.core_uds_path);
+  if (not core_server.has_value()) {
+    std::println(stderr, "onyx research: {}", core_server.error());
+    return 1;
+  }
+
+  onyx::agent::SidecarProcess sidecar;
+  auto sidecar_ready = sidecar.EnsureStarted(config->agent.sidecar_command, config->agent.uds_path,
+                                             config->agent.core_uds_path, config->agent.model);
+  if (not sidecar_ready.has_value()) {
+    std::println(stderr, "onyx research: {}", sidecar_ready.error());
+    return 1;
+  }
+
+  const onyx::cli::ResearchReplOptions options{.resume_session_id = resume_session_id,
+                                               .color = true};
+  onyx::cli::ResearchRepl repl(config->agent.uds_path, std::cin, std::cout, options);
+
+  g_active_repl.store(&repl);
+  struct sigaction action{};
+  action.sa_handler = HandleResearchSigint;
+  action.sa_flags = SA_RESTART;
+  sigemptyset(&action.sa_mask);
+  struct sigaction previous{};
+  sigaction(SIGINT, &action, &previous);
+
+  const int exit_code = repl.Run();
+
+  sigaction(SIGINT, &previous, nullptr);
+  g_active_repl.store(nullptr);
+  return exit_code;
+}
+
 int RunServeCommand(const std::string& db_path, const std::string& config_path,
                     const std::string& socket_path) {
   auto result = onyx::ipc::RunServer(socket_path, db_path, config_path);
@@ -419,6 +477,14 @@ int main(int argc, char** argv) {
     report_cmd->callback([&] {
       exit_code = RunReportCommand(db_path, config_path, report_run_id, report_reports_dir);
     });
+
+    auto* research_cmd =
+        app.add_subcommand("research", "Interactive research chat with the agent sidecar");
+    std::string research_resume;
+    research_cmd->add_option("--resume", research_resume,
+                             "Resume a prior research session by its session id");
+    research_cmd->callback(
+        [&] { exit_code = RunResearchCommand(db_path, config_path, research_resume); });
 
     auto* serve_cmd = app.add_subcommand("serve", "Run the gRPC server over a Unix domain socket");
     std::string socket_path = "/tmp/onyx.sock";

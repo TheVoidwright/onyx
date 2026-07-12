@@ -277,9 +277,18 @@ target_include_directories(onyx_agent PUBLIC "${CMAKE_SOURCE_DIR}/include")
 target_link_libraries(onyx_agent PUBLIC onyx_core agent_proto ${ONYX_GRPC_LIB})
 target_compile_features(onyx_agent PUBLIC cxx_std_23)
 
+# --- onyx_cli: interactive CLI flows (the research REPL) --------------------
+# Streams over AgentService::ResearchChat with a background reader thread, so it
+# links onyx_agent (proto/gRPC) and Threads.
+find_package(Threads REQUIRED)
+add_library(onyx_cli STATIC src/cli/research_repl.cc)
+target_include_directories(onyx_cli PUBLIC "${CMAKE_SOURCE_DIR}/include")
+target_link_libraries(onyx_cli PUBLIC onyx_agent Threads::Threads)
+target_compile_features(onyx_cli PUBLIC cxx_std_23)
+
 # --- onyx: CLI binary ------------------------------------------------------
 add_executable(onyx src/cli/main.cpp)
-target_link_libraries(onyx PRIVATE onyx_ipc onyx_agent CLI11::CLI11)
+target_link_libraries(onyx PRIVATE onyx_ipc onyx_cli CLI11::CLI11)
 target_compile_features(onyx PRIVATE cxx_std_23)
 
 # --- Tests ------------------------------------------------------------------
@@ -328,8 +337,9 @@ add_executable(
   tests/start_server_test.cc
   tests/grpc_agent_gateway_test.cc
   tests/sidecar_process_test.cc
+  tests/research_repl_test.cc
 )
-target_link_libraries(onyx_ipc_tests PRIVATE onyx_ipc onyx_agent GTest::gtest_main)
+target_link_libraries(onyx_ipc_tests PRIVATE onyx_ipc onyx_cli GTest::gtest_main)
 target_include_directories(onyx_ipc_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(onyx_ipc_tests PRIVATE cxx_std_23)
 gtest_discover_tests(onyx_ipc_tests)
