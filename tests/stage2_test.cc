@@ -62,6 +62,10 @@ class FakeProvider : public MarketDataProvider {
     return std::vector<Split>{};
   }
 
+  std::expected<std::vector<Split>, ProviderError> FetchSplitsSince(Date /*since*/) override {
+    return std::vector<Split>{};
+  }
+
   std::expected<std::vector<NewsItem>, ProviderError> FetchNews(const std::string& symbol,
                                                                 Date /*since*/) override {
     const auto it = news_by_symbol_.find(symbol);
