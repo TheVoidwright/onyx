@@ -217,6 +217,7 @@ add_library(
   src/quant/levels/levels.cc
   src/quant/macro/macro.cc
   src/quant/scoring/scoring.cc
+  src/pipeline/fetch.cc
 )
 target_include_directories(onyx_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
 # Internal headers (e.g. src/data/provider/polygon_parsing.h) are not part of
@@ -264,6 +265,7 @@ add_executable(
   tests/levels_test.cc
   tests/macro_test.cc
   tests/scoring_test.cc
+  tests/fetch_test.cc
 )
 target_link_libraries(onyx_tests PRIVATE onyx_core GTest::gtest_main)
 target_include_directories(onyx_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
