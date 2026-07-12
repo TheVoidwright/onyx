@@ -1,27 +1,49 @@
 """AgentService servicer.
 
-``Ping`` answers with the sidecar version and configured model. Every other RPC
-returns ``UNIMPLEMENTED`` for now — later waves fill them in — but the servicer
-already holds an :class:`AgentRunner` so the wiring pattern is in place.
+``Ping`` answers with the sidecar version and configured model.
+``AnalyzeSentiment`` and ``Advise`` build a per-request prompt, run it
+through the :class:`AgentRunner`, and map the validated JSON onto the
+response message. Every other RPC still returns ``UNIMPLEMENTED`` — later
+waves fill them in.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import json
+import logging
+from collections.abc import AsyncIterator, Iterable, Sequence
+from typing import Any
 
 import grpc
 
 from onyx_sidecar.agents.runner import AgentRunner
-from onyx_sidecar.pb.onyx.v1 import agent_pb2, agent_pb2_grpc
+from onyx_sidecar.pb.onyx.v1 import agent_pb2, agent_pb2_grpc, onyx_pb2
+from onyx_sidecar.provenance import ProvenanceRecorder, provenance_context
+from onyx_sidecar.schemas import ADVISE_SCHEMA, SENTIMENT_SCHEMA, SchemaError
+
+_logger = logging.getLogger(__name__)
+
+_DIRECTION_LABELS = {
+    onyx_pb2.DIRECTION_LONG: "long",
+    onyx_pb2.DIRECTION_SHORT: "short",
+}
 
 
 class AgentServicer(agent_pb2_grpc.AgentServiceServicer):
     """Serves ``AgentService`` over the Unix domain socket."""
 
-    def __init__(self, runner: AgentRunner, *, version: str, model: str) -> None:
+    def __init__(
+        self,
+        runner: AgentRunner,
+        *,
+        version: str,
+        model: str,
+        recorder: ProvenanceRecorder,
+    ) -> None:
         self._runner = runner
         self._version = version
         self._model = model
+        self._recorder = recorder
 
     async def Ping(
         self,
@@ -35,16 +57,60 @@ class AgentServicer(agent_pb2_grpc.AgentServiceServicer):
         request: agent_pb2.AnalyzeSentimentRequest,
         context: grpc.aio.ServicerContext,
     ) -> agent_pb2.AnalyzeSentimentResponse:
-        await _unimplemented(context, "AnalyzeSentiment")
-        return agent_pb2.AnalyzeSentimentResponse()
+        prompt = _build_sentiment_prompt(request)
+        with provenance_context(request.run_id, "sentiment"):
+            try:
+                result = await self._runner.run_structured(
+                    "sentiment", prompt, schema=SENTIMENT_SCHEMA
+                )
+            except SchemaError as exc:
+                await context.abort(grpc.StatusCode.INTERNAL, str(exc))
+                return agent_pb2.AnalyzeSentimentResponse()
+            finally:
+                await self._flush_provenance()
+        return agent_pb2.AnalyzeSentimentResponse(
+            polarity=result["polarity"],
+            confidence=result["confidence"],
+            catalysts=list(result["catalysts"]),
+            summary=result["summary"],
+        )
 
     async def Advise(
         self,
         request: agent_pb2.AdviseRequest,
         context: grpc.aio.ServicerContext,
     ) -> agent_pb2.AdviseResponse:
-        await _unimplemented(context, "Advise")
-        return agent_pb2.AdviseResponse()
+        prompt = _build_advise_prompt(request)
+        candidate_symbols = [candidate.symbol for candidate in request.candidates]
+        min_picks, max_picks = request.min_picks, request.max_picks
+
+        def _validate(value: Any) -> None:
+            _validate_picks(value, candidate_symbols, min_picks, max_picks)
+
+        with provenance_context(request.run_id, "advisory"):
+            try:
+                result = await self._runner.run_structured(
+                    "advisor",
+                    prompt,
+                    schema=ADVISE_SCHEMA,
+                    allow_tools=request.allow_tools,
+                    extra_validate=_validate,
+                )
+            except SchemaError as exc:
+                await context.abort(grpc.StatusCode.INTERNAL, str(exc))
+                return agent_pb2.AdviseResponse()
+            finally:
+                await self._flush_provenance()
+        picks = [
+            agent_pb2.Pick(
+                symbol=pick["symbol"],
+                rank=pick["rank"],
+                narrative_md=pick["narrative_md"],
+                flags=list(pick["flags"]),
+            )
+            for pick in result["picks"]
+        ]
+        return agent_pb2.AdviseResponse(picks=picks, market_note=result["market_note"])
 
     async def RunPostMortem(
         self,
@@ -71,9 +137,128 @@ class AgentServicer(agent_pb2_grpc.AgentServiceServicer):
         return
         yield  # pragma: no cover - marks this an async generator
 
+    async def _flush_provenance(self) -> None:
+        try:
+            await self._recorder.flush()
+        except Exception:
+            _logger.warning("provenance flush failed", exc_info=True)
+
 
 async def _unimplemented(context: grpc.aio.ServicerContext, name: str) -> None:
     await context.abort(
         grpc.StatusCode.UNIMPLEMENTED,
         f"{name} is not implemented yet",
     )
+
+
+def _direction_label(direction: onyx_pb2.Direction) -> str:
+    return _DIRECTION_LABELS.get(direction, "unspecified")
+
+
+def _format_news_items(items: Iterable[agent_pb2.NewsItem]) -> str:
+    items = list(items)
+    if not items:
+        return "(no recent news items)"
+    lines = []
+    for item in items:
+        lines.append(
+            f"- {item.title}\n"
+            f"  publisher: {item.publisher} | published_at: {item.published_at}\n"
+            f"  summary: {item.summary}"
+        )
+    return "\n".join(lines)
+
+
+def _build_sentiment_prompt(request: agent_pb2.AnalyzeSentimentRequest) -> str:
+    return (
+        f"Symbol: {request.symbol}\n"
+        f"As-of date: {request.as_of_date}\n"
+        f"Platform-selected direction: {_direction_label(request.direction)}\n"
+        f"Promoting signal: {request.promoting_signal}\n\n"
+        f"Recent news (newest first):\n{_format_news_items(request.news_items)}"
+    )
+
+
+def _levels_payload(levels: onyx_pb2.Levels) -> dict[str, Any]:
+    return {
+        "entry_low": levels.entry_low,
+        "entry_high": levels.entry_high,
+        "stop": levels.stop,
+        "targets": list(levels.targets),
+        "risk_reward": levels.risk_reward,
+        "hold_days_min": levels.hold_days_min,
+        "hold_days_max": levels.hold_days_max,
+    }
+
+
+def _candidate_payload(candidate: onyx_pb2.Candidate) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "symbol": candidate.symbol,
+        "rank": candidate.rank,
+        "score": candidate.score,
+        "direction": _direction_label(candidate.direction),
+        "promoting_signal": candidate.promoting_signal,
+        "levels": _levels_payload(candidate.levels),
+    }
+    if candidate.HasField("sentiment"):
+        payload["sentiment"] = {
+            "polarity": candidate.sentiment.polarity,
+            "confidence": candidate.sentiment.confidence,
+            "catalysts": list(candidate.sentiment.catalysts),
+            "alignment": candidate.sentiment.alignment,
+        }
+    return payload
+
+
+def _macro_payload(macro: onyx_pb2.MacroContext) -> dict[str, Any]:
+    return {
+        "trend_regime": macro.trend_regime,
+        "realized_vol_pct": macro.realized_vol_pct,
+        "vol_regime": macro.vol_regime,
+        "sector_relative_strength": dict(macro.sector_relative_strength),
+    }
+
+
+def _build_advise_prompt(request: agent_pb2.AdviseRequest) -> str:
+    candidates_json = json.dumps(
+        [_candidate_payload(candidate) for candidate in request.candidates],
+        indent=2,
+    )
+    macro_json = json.dumps(_macro_payload(request.macro), indent=2)
+    return (
+        f"As-of date: {request.as_of_date}\n"
+        f"Select between {request.min_picks} and {request.max_picks} picks "
+        "(inclusive) from the candidates below.\n\n"
+        f"## Market context\n{macro_json}\n\n"
+        f"## Candidates\n{candidates_json}"
+    )
+
+
+def _validate_picks(
+    value: Any,
+    candidate_symbols: Sequence[str],
+    min_picks: int,
+    max_picks: int,
+) -> None:
+    picks = value["picks"]
+    if not min_picks <= len(picks) <= max_picks:
+        raise SchemaError(
+            f"picks length {len(picks)} is not within [{min_picks}, {max_picks}]"
+        )
+    valid_symbols = set(candidate_symbols)
+    seen_symbols: set[str] = set()
+    ranks: list[int] = []
+    for pick in picks:
+        symbol = pick["symbol"]
+        if symbol not in valid_symbols:
+            raise SchemaError(
+                f"pick symbol '{symbol}' is not one of the request candidates"
+            )
+        if symbol in seen_symbols:
+            raise SchemaError(f"pick symbol '{symbol}' appears more than once")
+        seen_symbols.add(symbol)
+        ranks.append(pick["rank"])
+    if sorted(ranks) != list(range(1, len(picks) + 1)):
+        raise SchemaError(
+            f"pick ranks {ranks} do not form a unique permutation of 1..{len(picks)}"
+        )

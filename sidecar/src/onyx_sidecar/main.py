@@ -80,7 +80,7 @@ def build_server(args: argparse.Namespace) -> tuple[grpc.aio.Server, grpc.aio.Ch
 
     server = grpc.aio.server()
     agent_pb2_grpc.add_AgentServiceServicer_to_server(
-        AgentServicer(runner, version=__version__, model=args.model),
+        AgentServicer(runner, version=__version__, model=args.model, recorder=recorder),
         server,
     )
     with contextlib.suppress(FileNotFoundError):

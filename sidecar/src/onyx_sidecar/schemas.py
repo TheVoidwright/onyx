@@ -59,6 +59,13 @@ def validate(value: Any, schema: Schema, path: str = "$") -> None:
             raise SchemaError(
                 f"{path}: expected {expected}, got {type(value).__name__}"
             )
+        if expected in ("number", "integer"):
+            minimum = schema.get("minimum")
+            if minimum is not None and value < minimum:
+                raise SchemaError(f"{path}: {value} is below minimum {minimum}")
+            maximum = schema.get("maximum")
+            if maximum is not None and value > maximum:
+                raise SchemaError(f"{path}: {value} is above maximum {maximum}")
 
     if expected == "object":
         for key in schema.get("required", []):
@@ -73,3 +80,36 @@ def validate(value: Any, schema: Schema, path: str = "$") -> None:
         if item_schema is not None:
             for index, item in enumerate(value):
                 validate(item, item_schema, f"{path}[{index}]")
+
+
+SENTIMENT_SCHEMA: Schema = {
+    "type": "object",
+    "required": ["polarity", "confidence", "catalysts", "summary"],
+    "properties": {
+        "polarity": {"type": "number", "minimum": -1.0, "maximum": 1.0},
+        "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "catalysts": {"type": "array", "items": {"type": "string"}},
+        "summary": {"type": "string"},
+    },
+}
+
+ADVISE_SCHEMA: Schema = {
+    "type": "object",
+    "required": ["picks", "market_note"],
+    "properties": {
+        "picks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["symbol", "rank", "narrative_md", "flags"],
+                "properties": {
+                    "symbol": {"type": "string"},
+                    "rank": {"type": "integer"},
+                    "narrative_md": {"type": "string"},
+                    "flags": {"type": "array", "items": {"type": "string"}},
+                },
+            },
+        },
+        "market_note": {"type": "string"},
+    },
+}

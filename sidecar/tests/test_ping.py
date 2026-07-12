@@ -52,7 +52,7 @@ async def test_unimplemented_rpc_returns_unimplemented():
             async with grpc.aio.insecure_channel(f"unix:{args.uds}") as channel:
                 stub = agent_pb2_grpc.AgentServiceStub(channel)
                 with pytest.raises(grpc.aio.AioRpcError) as excinfo:
-                    await stub.Advise(agent_pb2.AdviseRequest())
+                    await stub.RunPostMortem(agent_pb2.PostMortemRequest())
                 assert excinfo.value.code() == grpc.StatusCode.UNIMPLEMENTED
         finally:
             await server.stop(0)

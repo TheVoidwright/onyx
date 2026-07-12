@@ -9,6 +9,7 @@ or the real SDK.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from claude_agent_sdk import (
@@ -106,7 +107,16 @@ class AgentRunner:
         *,
         schema: Schema,
         allow_tools: bool = True,
+        extra_validate: Callable[[Any], None] | None = None,
     ) -> dict[str, Any]:
+        """Run ``role_name`` and return output validated against ``schema``.
+
+        ``extra_validate`` runs after schema validation on each attempt. It
+        should raise :class:`SchemaError` to describe a semantic violation
+        that plain JSON-Schema checks can't express (e.g. cross-field
+        invariants); that error feeds back into the same retry loop as a
+        schema failure.
+        """
         role = get_role(role_name)
         options = self.build_options(role, allow_tools=allow_tools)
         attempt_prompt = prompt
@@ -116,6 +126,8 @@ class AgentRunner:
             try:
                 value = extract_json(text)
                 validate(value, schema)
+                if extra_validate is not None:
+                    extra_validate(value)
                 return value
             except SchemaError as exc:
                 last_error = exc

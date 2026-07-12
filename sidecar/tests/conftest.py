@@ -30,10 +30,12 @@ class FakeBackend:
     def __init__(self, responses: list[str]) -> None:
         self._responses = list(responses)
         self.calls = 0
+        self.prompts: list[str] = []
         self.last_options: ClaudeAgentOptions | None = None
 
     async def run(self, prompt: str, options: ClaudeAgentOptions) -> str:
         self.last_options = options
+        self.prompts.append(prompt)
         index = min(self.calls, len(self._responses) - 1)
         self.calls += 1
         return self._responses[index]
