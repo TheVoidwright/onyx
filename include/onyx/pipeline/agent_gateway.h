@@ -77,6 +77,47 @@ struct AdviseResultData {
   std::string market_note;
 };
 
+// One resolved-outcome lesson, as sent back from the post-mortem agent.
+struct LessonData {
+  std::string category;
+  std::string finding;
+  std::vector<std::string> evidence;
+  double confidence;
+};
+
+struct PostMortemRequestData {
+  // Unset reviews all resolved outcomes; set restricts the review to a
+  // single run.
+  std::optional<int64_t> run_id;
+  Date as_of;
+};
+
+struct PostMortemResultData {
+  std::string report_md;
+  std::vector<LessonData> lessons;
+};
+
+// One stored-vs-Massive discrepancy, as sent back from the audit agent.
+// severity is one of "info", "warning", "error".
+struct AuditFindingData {
+  std::string symbol;
+  std::string kind;
+  std::string detail;
+  std::string severity;
+};
+
+struct AuditRequestData {
+  // Empty means: audit a sidecar-chosen sample of the stored universe.
+  std::vector<std::string> symbols;
+  Date from;
+  Date to;
+};
+
+struct AuditResultData {
+  std::vector<AuditFindingData> findings;
+  std::string summary_md;
+};
+
 class AgentGateway {
  public:
   virtual ~AgentGateway() = default;
@@ -85,6 +126,12 @@ class AgentGateway {
       const SentimentRequestData& request) = 0;
 
   virtual std::expected<AdviseResultData, std::string> Advise(const AdviseRequestData& request) = 0;
+
+  virtual std::expected<PostMortemResultData, std::string> RunPostMortem(
+      const PostMortemRequestData& request) = 0;
+
+  virtual std::expected<AuditResultData, std::string> AuditData(
+      const AuditRequestData& request) = 0;
 };
 
 }  // namespace onyx::pipeline

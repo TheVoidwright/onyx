@@ -95,11 +95,15 @@ std::string RpcError(std::string_view rpc, const grpc::Status& status) {
 
 GrpcAgentGateway::GrpcAgentGateway(const std::string& uds_path,
                                    std::chrono::seconds sentiment_deadline,
-                                   std::chrono::seconds advise_deadline)
+                                   std::chrono::seconds advise_deadline,
+                                   std::chrono::seconds postmortem_deadline,
+                                   std::chrono::seconds audit_deadline)
     : stub_(onyx::v1::AgentService::NewStub(
           grpc::CreateChannel("unix:" + uds_path, grpc::InsecureChannelCredentials()))),
       sentiment_deadline_(sentiment_deadline),
-      advise_deadline_(advise_deadline) {}
+      advise_deadline_(advise_deadline),
+      postmortem_deadline_(postmortem_deadline),
+      audit_deadline_(audit_deadline) {}
 
 std::expected<pipeline::SentimentResultData, std::string> GrpcAgentGateway::AnalyzeSentiment(
     const pipeline::SentimentRequestData& request) {
@@ -173,6 +177,74 @@ std::expected<pipeline::AdviseResultData, std::string> GrpcAgentGateway::Advise(
     out.narrative_md = pick.narrative_md();
     out.flags.assign(pick.flags().begin(), pick.flags().end());
     result.picks.push_back(std::move(out));
+  }
+  return result;
+}
+
+std::expected<pipeline::PostMortemResultData, std::string> GrpcAgentGateway::RunPostMortem(
+    const pipeline::PostMortemRequestData& request) {
+  onyx::v1::PostMortemRequest proto;
+  if (request.run_id.has_value()) {
+    proto.set_run_id(*request.run_id);
+  }
+  proto.set_as_of_date(ToIso(request.as_of));
+
+  grpc::ClientContext context;
+  context.set_deadline(std::chrono::system_clock::now() + postmortem_deadline_);
+  onyx::v1::PostMortemResponse response;
+  const grpc::Status status = stub_->RunPostMortem(&context, proto, &response);
+  if (not status.ok()) {
+    return std::unexpected(RpcError("RunPostMortem", status));
+  }
+
+  pipeline::PostMortemResultData result;
+  result.report_md = response.report_md();
+  for (const onyx::v1::Lesson& lesson : response.lessons()) {
+    if (not(lesson.confidence() >= 0.0 and lesson.confidence() <= 1.0)) {
+      return std::unexpected(
+          fmt::format("lesson confidence {} out of range [0, 1]", lesson.confidence()));
+    }
+    pipeline::LessonData out;
+    out.category = lesson.category();
+    out.finding = lesson.finding();
+    out.evidence.assign(lesson.evidence().begin(), lesson.evidence().end());
+    out.confidence = lesson.confidence();
+    result.lessons.push_back(std::move(out));
+  }
+  return result;
+}
+
+std::expected<pipeline::AuditResultData, std::string> GrpcAgentGateway::AuditData(
+    const pipeline::AuditRequestData& request) {
+  onyx::v1::AuditDataRequest proto;
+  for (const std::string& symbol : request.symbols) {
+    proto.add_symbols(symbol);
+  }
+  proto.set_from_date(ToIso(request.from));
+  proto.set_to_date(ToIso(request.to));
+
+  grpc::ClientContext context;
+  context.set_deadline(std::chrono::system_clock::now() + audit_deadline_);
+  onyx::v1::AuditDataResponse response;
+  const grpc::Status status = stub_->AuditData(&context, proto, &response);
+  if (not status.ok()) {
+    return std::unexpected(RpcError("AuditData", status));
+  }
+
+  pipeline::AuditResultData result;
+  result.summary_md = response.summary_md();
+  for (const onyx::v1::AuditFinding& finding : response.findings()) {
+    if (finding.severity() != "info" and finding.severity() != "warning" and
+        finding.severity() != "error") {
+      return std::unexpected(fmt::format(
+          "audit finding severity '{}' is not one of info/warning/error", finding.severity()));
+    }
+    pipeline::AuditFindingData out;
+    out.symbol = finding.symbol();
+    out.kind = finding.kind();
+    out.detail = finding.detail();
+    out.severity = finding.severity();
+    result.findings.push_back(std::move(out));
   }
   return result;
 }

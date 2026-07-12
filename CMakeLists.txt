@@ -281,7 +281,9 @@ target_compile_features(onyx_agent PUBLIC cxx_std_23)
 # Streams over AgentService::ResearchChat with a background reader thread, so it
 # links onyx_agent (proto/gRPC) and Threads.
 find_package(Threads REQUIRED)
-add_library(onyx_cli STATIC src/cli/research_repl.cc)
+add_library(
+  onyx_cli STATIC src/cli/research_repl.cc src/cli/postmortem_command.cc src/cli/audit_command.cc
+)
 target_include_directories(onyx_cli PUBLIC "${CMAKE_SOURCE_DIR}/include")
 target_link_libraries(onyx_cli PUBLIC onyx_agent Threads::Threads)
 target_compile_features(onyx_cli PUBLIC cxx_std_23)
@@ -338,6 +340,8 @@ add_executable(
   tests/grpc_agent_gateway_test.cc
   tests/sidecar_process_test.cc
   tests/research_repl_test.cc
+  tests/postmortem_command_test.cc
+  tests/audit_command_test.cc
 )
 target_link_libraries(onyx_ipc_tests PRIVATE onyx_ipc onyx_cli GTest::gtest_main)
 target_include_directories(onyx_ipc_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")

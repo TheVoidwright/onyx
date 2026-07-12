@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -10,12 +12,15 @@
 #include <optional>
 #include <print>
 #include <string>
+#include <vector>
 
 #include "ipc/onyx_service.h"
 #include <CLI/CLI.hpp>
 
 #include "onyx/agent/grpc_agent_gateway.h"
 #include "onyx/agent/sidecar_process.h"
+#include "onyx/cli/audit_command.h"
+#include "onyx/cli/postmortem_command.h"
 #include "onyx/cli/research_repl.h"
 #include "onyx/core/config.h"
 #include "onyx/data/polygon_provider.h"
@@ -32,6 +37,28 @@
 #include "onyx/report/report.h"
 
 namespace {
+
+onyx::Date Today() {
+  const auto today_days = std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now());
+  return std::chrono::year_month_day{today_days};
+}
+
+std::vector<std::string> SplitSymbols(const std::string& symbols_str) {
+  std::vector<std::string> symbols;
+  std::size_t start = 0;
+  while (start <= symbols_str.size()) {
+    const std::size_t comma = symbols_str.find(',', start);
+    const std::string symbol = symbols_str.substr(start, comma - start);
+    if (not symbol.empty()) {
+      symbols.push_back(symbol);
+    }
+    if (comma == std::string::npos) {
+      break;
+    }
+    start = comma + 1;
+  }
+  return symbols;
+}
 
 std::expected<onyx::Date, std::string> ResolveAsOf(onyx::Store& store,
                                                    const std::string& as_of_str) {
@@ -417,6 +444,95 @@ int RunMonitorCommand(const std::string& db_path, const std::string& as_of_str) 
   return 0;
 }
 
+int RunPostMortemCommand(const std::string& db_path, const std::string& config_path,
+                         std::optional<int64_t> run_id, const std::string& reports_dir) {
+  auto config = onyx::LoadConfig(config_path);
+  if (not config.has_value()) {
+    std::println(stderr, "onyx postmortem: {}", config.error());
+    return 1;
+  }
+  auto store = onyx::Store::Open(db_path);
+  if (not store.has_value()) {
+    std::println(stderr, "onyx postmortem: {}", store.error());
+    return 1;
+  }
+
+  auto core_server = onyx::ipc::StartServer(*store, *config, config->agent.core_uds_path);
+  if (not core_server.has_value()) {
+    std::println(stderr, "onyx postmortem: {}", core_server.error());
+    return 1;
+  }
+
+  onyx::agent::SidecarProcess sidecar;
+  auto sidecar_ready = sidecar.EnsureStarted(config->agent.sidecar_command, config->agent.uds_path,
+                                             config->agent.core_uds_path, config->agent.model);
+  if (not sidecar_ready.has_value()) {
+    std::println(stderr, "onyx postmortem: {}", sidecar_ready.error());
+    return 1;
+  }
+  onyx::agent::GrpcAgentGateway agent(config->agent.uds_path);
+
+  auto result = onyx::cli::ExecutePostMortem(agent, Today(), run_id, reports_dir);
+  if (not result.has_value()) {
+    std::println(stderr, "onyx postmortem: {}", result.error());
+    return 1;
+  }
+
+  std::print("{}", onyx::cli::FormatLessons(result->result.lessons));
+  std::println("report: {}", result->report_path.string());
+  return 0;
+}
+
+int RunAuditDataCommand(const std::string& db_path, const std::string& config_path,
+                        const std::vector<std::string>& symbols, const std::string& from_str,
+                        const std::string& to_str) {
+  auto from = onyx::DateFromIso(from_str);
+  if (not from.has_value()) {
+    std::println(stderr, "onyx audit-data: {}", from.error());
+    return 1;
+  }
+  auto to = onyx::DateFromIso(to_str);
+  if (not to.has_value()) {
+    std::println(stderr, "onyx audit-data: {}", to.error());
+    return 1;
+  }
+
+  auto config = onyx::LoadConfig(config_path);
+  if (not config.has_value()) {
+    std::println(stderr, "onyx audit-data: {}", config.error());
+    return 1;
+  }
+  auto store = onyx::Store::Open(db_path);
+  if (not store.has_value()) {
+    std::println(stderr, "onyx audit-data: {}", store.error());
+    return 1;
+  }
+
+  auto core_server = onyx::ipc::StartServer(*store, *config, config->agent.core_uds_path);
+  if (not core_server.has_value()) {
+    std::println(stderr, "onyx audit-data: {}", core_server.error());
+    return 1;
+  }
+
+  onyx::agent::SidecarProcess sidecar;
+  auto sidecar_ready = sidecar.EnsureStarted(config->agent.sidecar_command, config->agent.uds_path,
+                                             config->agent.core_uds_path, config->agent.model);
+  if (not sidecar_ready.has_value()) {
+    std::println(stderr, "onyx audit-data: {}", sidecar_ready.error());
+    return 1;
+  }
+  onyx::agent::GrpcAgentGateway agent(config->agent.uds_path);
+
+  auto result = onyx::cli::ExecuteAuditData(agent, symbols, *from, *to);
+  if (not result.has_value()) {
+    std::println(stderr, "onyx audit-data: {}", result.error());
+    return 1;
+  }
+
+  std::print("{}", onyx::cli::FormatAuditReport(*result));
+  return onyx::cli::AuditExitCode(result->findings);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -507,6 +623,37 @@ int main(int argc, char** argv) {
                             "Evaluate using bars up to this date (YYYY-MM-DD); default: latest bar "
                             "date in the store");
     monitor_cmd->callback([&] { exit_code = RunMonitorCommand(db_path, monitor_as_of); });
+
+    auto* postmortem_cmd =
+        app.add_subcommand("postmortem", "Review resolved outcomes and extract lessons");
+    int64_t postmortem_run_id = 0;
+    auto* postmortem_run_opt =
+        postmortem_cmd->add_option("--run", postmortem_run_id,
+                                   "Restrict the review to this run id; default: all resolved "
+                                   "outcomes");
+    std::string postmortem_reports_dir = "reports";
+    postmortem_cmd
+        ->add_option("--reports-dir", postmortem_reports_dir,
+                     "Directory to write the markdown report into (created if missing)")
+        ->capture_default_str();
+    postmortem_cmd->callback([&] {
+      const std::optional<int64_t> run_id = postmortem_run_opt->count() > 0
+                                                ? std::optional<int64_t>(postmortem_run_id)
+                                                : std::nullopt;
+      exit_code = RunPostMortemCommand(db_path, config_path, run_id, postmortem_reports_dir);
+    });
+
+    auto* audit_cmd =
+        app.add_subcommand("audit-data", "Cross-check stored bars against Massive market data");
+    std::string audit_from, audit_to, audit_symbols_str;
+    audit_cmd->add_option("--from", audit_from, "Start date (YYYY-MM-DD)")->required();
+    audit_cmd->add_option("--to", audit_to, "End date (YYYY-MM-DD)")->required();
+    audit_cmd->add_option("--symbols", audit_symbols_str,
+                          "Comma-separated symbols; default: sidecar-chosen sample");
+    audit_cmd->callback([&] {
+      exit_code = RunAuditDataCommand(db_path, config_path, SplitSymbols(audit_symbols_str),
+                                      audit_from, audit_to);
+    });
 
     CLI11_PARSE(app, argc, argv);
     return exit_code;

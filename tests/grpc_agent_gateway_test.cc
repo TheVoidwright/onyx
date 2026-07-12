@@ -53,8 +53,38 @@ class FakeAgentService final : public onyx::v1::AgentService::Service {
     return grpc::Status::OK;
   }
 
+  double lesson_confidence = 0.6;
+
+  grpc::Status RunPostMortem(grpc::ServerContext*, const onyx::v1::PostMortemRequest* request,
+                             onyx::v1::PostMortemResponse* response) override {
+    last_postmortem_request = *request;
+    response->set_report_md("# Post-Mortem\n\nReviewed outcomes.");
+    onyx::v1::Lesson* lesson = response->add_lessons();
+    lesson->set_category("exit-timing");
+    lesson->set_finding("Stops too tight in high-vol regimes.");
+    lesson->add_evidence("get_outcomes: run 42, AAPL, stopped after 2 sessions");
+    lesson->set_confidence(lesson_confidence);
+    return grpc::Status::OK;
+  }
+
+  std::string finding_severity = "warning";
+
+  grpc::Status AuditData(grpc::ServerContext*, const onyx::v1::AuditDataRequest* request,
+                         onyx::v1::AuditDataResponse* response) override {
+    last_audit_request = *request;
+    response->set_summary_md("# Data Audit\n\nChecked AAPL.");
+    onyx::v1::AuditFinding* finding = response->add_findings();
+    finding->set_symbol("AAPL");
+    finding->set_kind("gap");
+    finding->set_detail("missing bar for 2026-06-03");
+    finding->set_severity(finding_severity);
+    return grpc::Status::OK;
+  }
+
   onyx::v1::AnalyzeSentimentRequest last_sentiment_request;
   onyx::v1::AdviseRequest last_advise_request;
+  onyx::v1::PostMortemRequest last_postmortem_request;
+  onyx::v1::AuditDataRequest last_audit_request;
 };
 
 class GrpcAgentGatewayTest : public ::testing::Test {
@@ -181,6 +211,85 @@ TEST_F(GrpcAgentGatewayTest, AdviseRoundTrips) {
   EXPECT_DOUBLE_EQ(proto_candidate.sentiment().polarity(), 0.4);
   EXPECT_EQ(proto_candidate.sentiment().alignment(), "aligned");
   EXPECT_EQ(service_.last_advise_request.macro().trend_regime(), "risk_on");
+}
+
+TEST_F(GrpcAgentGatewayTest, PostMortemRoundTripsWithRunId) {
+  GrpcAgentGateway gateway(uds_path_);
+
+  pipeline::PostMortemRequestData request;
+  request.run_id = 42;
+  request.as_of = MakeDate(2026, 7, 12);
+
+  const auto result = gateway.RunPostMortem(request);
+  ASSERT_TRUE(result.has_value()) << result.error();
+  EXPECT_EQ(result->report_md, "# Post-Mortem\n\nReviewed outcomes.");
+  ASSERT_EQ(result->lessons.size(), 1U);
+  EXPECT_EQ(result->lessons[0].category, "exit-timing");
+  EXPECT_EQ(result->lessons[0].finding, "Stops too tight in high-vol regimes.");
+  ASSERT_EQ(result->lessons[0].evidence.size(), 1U);
+  EXPECT_DOUBLE_EQ(result->lessons[0].confidence, 0.6);
+
+  EXPECT_TRUE(service_.last_postmortem_request.has_run_id());
+  EXPECT_EQ(service_.last_postmortem_request.run_id(), 42);
+  EXPECT_EQ(service_.last_postmortem_request.as_of_date(), "2026-07-12");
+}
+
+TEST_F(GrpcAgentGatewayTest, PostMortemRoundTripsNoRunId) {
+  GrpcAgentGateway gateway(uds_path_);
+
+  pipeline::PostMortemRequestData request;
+  request.as_of = MakeDate(2026, 7, 12);
+
+  const auto result = gateway.RunPostMortem(request);
+  ASSERT_TRUE(result.has_value()) << result.error();
+  EXPECT_FALSE(service_.last_postmortem_request.has_run_id());
+}
+
+TEST_F(GrpcAgentGatewayTest, PostMortemBadConfidenceRejected) {
+  service_.lesson_confidence = 5.0;
+  GrpcAgentGateway gateway(uds_path_);
+
+  pipeline::PostMortemRequestData request;
+  request.as_of = MakeDate(2026, 7, 12);
+
+  const auto result = gateway.RunPostMortem(request);
+  ASSERT_FALSE(result.has_value());
+  EXPECT_NE(result.error().find("confidence"), std::string::npos);
+}
+
+TEST_F(GrpcAgentGatewayTest, AuditDataRoundTrips) {
+  GrpcAgentGateway gateway(uds_path_);
+
+  pipeline::AuditRequestData request;
+  request.symbols = {"AAPL", "MSFT"};
+  request.from = MakeDate(2026, 6, 1);
+  request.to = MakeDate(2026, 7, 1);
+
+  const auto result = gateway.AuditData(request);
+  ASSERT_TRUE(result.has_value()) << result.error();
+  EXPECT_EQ(result->summary_md, "# Data Audit\n\nChecked AAPL.");
+  ASSERT_EQ(result->findings.size(), 1U);
+  EXPECT_EQ(result->findings[0].symbol, "AAPL");
+  EXPECT_EQ(result->findings[0].kind, "gap");
+  EXPECT_EQ(result->findings[0].severity, "warning");
+
+  ASSERT_EQ(service_.last_audit_request.symbols_size(), 2);
+  EXPECT_EQ(service_.last_audit_request.symbols(0), "AAPL");
+  EXPECT_EQ(service_.last_audit_request.from_date(), "2026-06-01");
+  EXPECT_EQ(service_.last_audit_request.to_date(), "2026-07-01");
+}
+
+TEST_F(GrpcAgentGatewayTest, AuditDataBadSeverityRejected) {
+  service_.finding_severity = "critical";
+  GrpcAgentGateway gateway(uds_path_);
+
+  pipeline::AuditRequestData request;
+  request.from = MakeDate(2026, 6, 1);
+  request.to = MakeDate(2026, 7, 1);
+
+  const auto result = gateway.AuditData(request);
+  ASSERT_FALSE(result.has_value());
+  EXPECT_NE(result.error().find("severity"), std::string::npos);
 }
 
 }  // namespace
