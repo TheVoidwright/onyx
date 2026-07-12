@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <limits>
 #include <optional>
 #include <print>
@@ -18,6 +19,7 @@
 #include "onyx/llm/claude_cli_client.h"
 #include "onyx/pipeline/analyze_symbol.h"
 #include "onyx/pipeline/fetch.h"
+#include "onyx/pipeline/outcome_eval.h"
 #include "onyx/pipeline/stage1_screen.h"
 #include "onyx/pipeline/stage2_sentiment.h"
 #include "onyx/pipeline/stage3_advisory.h"
@@ -229,6 +231,118 @@ int RunServeCommand(const std::string& db_path, const std::string& config_path,
   return 0;
 }
 
+double Percent(double numerator, int denominator) {
+  return denominator == 0 ? 0.0 : 100.0 * static_cast<double>(numerator) / denominator;
+}
+
+int RunTrackCommand(const std::string& db_path, const std::string& as_of_str) {
+  auto store = onyx::Store::Open(db_path);
+  if (not store.has_value()) {
+    std::println(stderr, "onyx track: {}", store.error());
+    return 1;
+  }
+  auto as_of = ResolveAsOf(*store, as_of_str);
+  if (not as_of.has_value()) {
+    std::println(stderr, "onyx track: {}", as_of.error());
+    return 1;
+  }
+
+  const onyx::pipeline::SweepResult sweep = onyx::pipeline::RunOutcomeSweep(*store, *as_of);
+  std::println("evaluated through {}: {} terminal transition(s), {} still open",
+               onyx::ToIso(*as_of), sweep.transitions.size(), sweep.watchlist.size());
+
+  const std::vector<onyx::Outcome> rows = store->ListOutcomes();
+  const onyx::pipeline::OutcomeStats stats = onyx::pipeline::ComputeOutcomeStats(rows);
+  if (stats.total == 0) {
+    std::println("no outcomes recorded yet");
+    return 0;
+  }
+
+  std::println("\noutcomes: {} total", stats.total);
+  std::println("  {:<12} {:>4}  ({:>5.1f}%)", "target_hit", stats.target_hit,
+               Percent(stats.target_hit, stats.total));
+  std::println("  {:<12} {:>4}  ({:>5.1f}%)", "stopped", stats.stopped,
+               Percent(stats.stopped, stats.total));
+  std::println("  {:<12} {:>4}  ({:>5.1f}%)", "expired", stats.expired,
+               Percent(stats.expired, stats.total));
+  std::println("  {:<12} {:>4}  ({:>5.1f}%)", "invalidated", stats.invalidated,
+               Percent(stats.invalidated, stats.total));
+  std::println("fill rate: {:.1f}% ({}/{} filled)", Percent(stats.filled, stats.total),
+               stats.filled, stats.total);
+  std::println("averages over filled: max_favorable {:.2f}%  max_adverse {:.2f}%  days_held {:.1f}",
+               100.0 * stats.avg_max_favorable, 100.0 * stats.avg_max_adverse, stats.avg_days_held);
+
+  std::println("\nby promoting signal:");
+  std::println("  {:<22} {:>5} {:>5} {:>5} {:>5} {:>6}", "SIGNAL", "TOTAL", "TGT", "STOP", "EXP",
+               "INVAL");
+  for (const auto& [signal, breakdown] : stats.by_signal) {
+    std::println("  {:<22} {:>5} {:>5} {:>5} {:>5} {:>6}", signal, breakdown.total,
+                 breakdown.target_hit, breakdown.stopped, breakdown.expired, breakdown.invalidated);
+  }
+  return 0;
+}
+
+int RunMonitorCommand(const std::string& db_path, const std::string& as_of_str) {
+  auto store = onyx::Store::Open(db_path);
+  if (not store.has_value()) {
+    std::println(stderr, "onyx monitor: {}", store.error());
+    return 1;
+  }
+  auto as_of = ResolveAsOf(*store, as_of_str);
+  if (not as_of.has_value()) {
+    std::println(stderr, "onyx monitor: {}", as_of.error());
+    return 1;
+  }
+
+  const onyx::pipeline::SweepResult sweep = onyx::pipeline::RunOutcomeSweep(*store, *as_of);
+
+  if (sweep.watchlist.empty() and sweep.transitions.empty()) {
+    std::println("onyx monitor: no open candidates as of {}", onyx::ToIso(*as_of));
+    return 0;
+  }
+
+  std::println("watchlist ({} open) as of {}", sweep.watchlist.size(), onyx::ToIso(*as_of));
+  std::println("{:<8} {:<6} {:<22} {:<26} {:>10} {:>8} {:>8}", "SYMBOL", "DIR", "SIGNAL", "STATE",
+               "LAST", "%STOP", "%TGT1");
+  for (const onyx::pipeline::WatchlistEntry& entry : sweep.watchlist) {
+    const onyx::Candidate& candidate = entry.candidate;
+    std::string state;
+    if (entry.eval.status == onyx::pipeline::OutcomeStatus::kAwaitingFill) {
+      state = std::format("awaiting_fill ({} left)", entry.eval.sessions_remaining);
+    } else {
+      state = std::format("in_trade ({} held)", entry.eval.days_held);
+    }
+    const double target1 =
+        candidate.levels.targets.empty() ? 0.0 : candidate.levels.targets.front();
+    if (entry.has_last_close and entry.last_close != 0.0) {
+      const double dist_stop =
+          100.0 * (candidate.levels.stop - entry.last_close) / entry.last_close;
+      const double dist_tgt = 100.0 * (target1 - entry.last_close) / entry.last_close;
+      std::println("{:<8} {:<6} {:<22} {:<26} {:>10.2f} {:>+8.1f} {:>+8.1f}", candidate.symbol,
+                   onyx::ToString(candidate.direction), candidate.promoting_signal, state,
+                   entry.last_close, dist_stop, dist_tgt);
+    } else {
+      std::println("{:<8} {:<6} {:<22} {:<26} {:>10} {:>8} {:>8}", candidate.symbol,
+                   onyx::ToString(candidate.direction), candidate.promoting_signal, state, "-", "-",
+                   "-");
+    }
+  }
+
+  if (not sweep.transitions.empty()) {
+    std::println("\ntransitions this sweep: {}", sweep.transitions.size());
+    std::println("{:<8} {:<6} {:<22} {:<12} {:>5} {:>8} {:>8}", "SYMBOL", "DIR", "SIGNAL", "RESULT",
+                 "DAYS", "MFE%", "MAE%");
+    for (const onyx::pipeline::TransitionEntry& entry : sweep.transitions) {
+      const onyx::Candidate& candidate = entry.candidate;
+      std::println("{:<8} {:<6} {:<22} {:<12} {:>5} {:>8.2f} {:>8.2f}", candidate.symbol,
+                   onyx::ToString(candidate.direction), candidate.promoting_signal,
+                   onyx::pipeline::OutcomeResultString(entry.eval.status), entry.eval.days_held,
+                   100.0 * entry.eval.max_favorable, 100.0 * entry.eval.max_adverse);
+    }
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -301,6 +415,22 @@ int main(int argc, char** argv) {
     serve_cmd->add_option("--socket", socket_path, "Unix domain socket path")
         ->capture_default_str();
     serve_cmd->callback([&] { exit_code = RunServeCommand(db_path, config_path, socket_path); });
+
+    auto* track_cmd = app.add_subcommand(
+        "track", "Evaluate open candidates to terminal outcomes and print hit-rate stats");
+    std::string track_as_of;
+    track_cmd->add_option("--as-of", track_as_of,
+                          "Evaluate using bars up to this date (YYYY-MM-DD); default: latest bar "
+                          "date in the store");
+    track_cmd->callback([&] { exit_code = RunTrackCommand(db_path, track_as_of); });
+
+    auto* monitor_cmd =
+        app.add_subcommand("monitor", "Refresh and print the in-flight candidate watchlist");
+    std::string monitor_as_of;
+    monitor_cmd->add_option("--as-of", monitor_as_of,
+                            "Evaluate using bars up to this date (YYYY-MM-DD); default: latest bar "
+                            "date in the store");
+    monitor_cmd->callback([&] { exit_code = RunMonitorCommand(db_path, monitor_as_of); });
 
     CLI11_PARSE(app, argc, argv);
     return exit_code;
