@@ -193,16 +193,34 @@ std::expected<LevelsConfig, std::string> ParseLevels(const toml::table& root) {
       .stop_atr_mult = *stop, .entry_zone_atr_mult = *entry, .fallback_rr = *fallback};
 }
 
-std::expected<LlmConfig, std::string> ParseLlm(const toml::table& root) {
-  auto section = GetSection(root, "llm");
-  if (not section) {
-    return std::unexpected(section.error());
+// The entire [agent] section and each of its keys are optional; absent keys
+// keep the AgentConfig struct defaults.
+std::expected<AgentConfig, std::string> ParseAgent(const toml::table& root) {
+  AgentConfig config;
+  const toml::node* node = root.get("agent");
+  if (node == nullptr) {
+    return config;
   }
-  auto client = GetString(**section, "llm", "client");
-  if (not client) {
-    return std::unexpected(client.error());
+  const toml::table* section = node->as_table();
+  if (section == nullptr) {
+    return std::unexpected("[agent] is not a table");
   }
-  return LlmConfig{.client = *client};
+  if (auto v = (*section)["sidecar_command"].value<std::string>()) {
+    config.sidecar_command = *v;
+  }
+  if (auto v = (*section)["uds_path"].value<std::string>()) {
+    config.uds_path = *v;
+  }
+  if (auto v = (*section)["core_uds_path"].value<std::string>()) {
+    config.core_uds_path = *v;
+  }
+  if (auto v = (*section)["model"].value<std::string>()) {
+    config.model = *v;
+  }
+  if (auto v = (*section)["allow_tools"].value<bool>()) {
+    config.allow_tools = *v;
+  }
+  return config;
 }
 
 template <typename T>
@@ -357,11 +375,11 @@ std::expected<Config, std::string> LoadConfig(const std::filesystem::path& toml_
   }
   config.levels = *levels;
 
-  auto llm = ParseLlm(root);
-  if (not llm) {
-    return std::unexpected(llm.error());
+  auto agent = ParseAgent(root);
+  if (not agent) {
+    return std::unexpected(agent.error());
   }
-  config.llm = *std::move(llm);
+  config.agent = *std::move(agent);
 
   auto validation = ValidateConfig(config);
   if (not validation) {
@@ -413,7 +431,11 @@ std::string ConfigHash(const Config& config) {
   add_num("levels.entry_zone_atr_mult", config.levels.entry_zone_atr_mult);
   add_num("levels.fallback_rr", config.levels.fallback_rr);
 
-  add_str("llm.client", config.llm.client);
+  add_str("agent.sidecar_command", config.agent.sidecar_command);
+  add_str("agent.uds_path", config.agent.uds_path);
+  add_str("agent.core_uds_path", config.agent.core_uds_path);
+  add_str("agent.model", config.agent.model);
+  add_str("agent.allow_tools", config.agent.allow_tools ? "true" : "false");
 
   return fmt::format("{:016x}", Fnv1a64(canonical));
 }

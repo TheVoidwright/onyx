@@ -2,49 +2,20 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
-#include <fstream>
+#include <cstddef>
 #include <iostream>
-#include <sstream>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <vector>
 
-#include <fmt/format.h>
+#include <nlohmann/json.hpp>
 
-#include "onyx/llm/json_validation.h"
+#include "onyx/domain/date.h"
 
 namespace onyx::pipeline {
 namespace {
-
-constexpr std::string_view kSchemaHint =
-    R"({"polarity": "number, -1..1", "confidence": "number, 0..1", )"
-    R"("catalysts": "array of strings", "summary": "string"})";
-
-struct ValidatedSentiment {
-  double polarity;
-  double confidence;
-  std::vector<std::string> catalysts;
-};
-
-std::string ReadFile(const std::filesystem::path& path) {
-  std::ifstream file(path);
-  if (not file) {
-    throw std::runtime_error(fmt::format("failed to open prompt template: {}", path.string()));
-  }
-  std::stringstream buffer;
-  buffer << file.rdbuf();
-  return buffer.str();
-}
-
-void ReplaceAll(std::string& text, std::string_view placeholder, std::string_view value) {
-  size_t pos = 0;
-  while ((pos = text.find(placeholder, pos)) != std::string::npos) {
-    text.replace(pos, placeholder.size(), value);
-    pos += value.size();
-  }
-}
 
 std::string FormatIsoDate(int64_t published_ts_ms) {
   const auto time_point =
@@ -53,59 +24,25 @@ std::string FormatIsoDate(int64_t published_ts_ms) {
   return ToIso(date);
 }
 
-std::string RenderNewsItems(const std::vector<NewsItem>& news) {
-  if (news.empty()) {
-    return "NO RECENT NEWS";
-  }
-  std::string lines;
-  for (const auto& item : news) {
-    if (not lines.empty()) {
-      lines += "\n";
-    }
-    lines += fmt::format("- [{}, {}] {} — {}", item.source, FormatIsoDate(item.published_ts_ms),
-                         item.title, item.description);
-  }
-  return lines;
-}
-
-std::string RenderPrompt(const std::string& template_text, const std::string& symbol,
-                         Direction direction, const std::string& promoting_signal,
-                         const std::vector<NewsItem>& news) {
-  std::string rendered = template_text;
-  ReplaceAll(rendered, "{{SYMBOL}}", symbol);
-  ReplaceAll(rendered, "{{DIRECTION}}", ToString(direction));
-  ReplaceAll(rendered, "{{PROMOTING_SIGNAL}}", promoting_signal);
-  ReplaceAll(rendered, "{{NEWS_ITEMS}}", RenderNewsItems(news));
-  return rendered;
-}
-
 std::vector<NewsItem> SelectRecentNews(std::vector<NewsItem> news, int max_items) {
   std::ranges::sort(news, std::ranges::greater{}, &NewsItem::published_ts_ms);
-  if (news.size() > static_cast<size_t>(max_items)) {
-    news.resize(static_cast<size_t>(max_items));
+  if (news.size() > static_cast<std::size_t>(max_items)) {
+    news.resize(static_cast<std::size_t>(max_items));
   }
   return news;
 }
 
-std::expected<ValidatedSentiment, std::string> ValidateResponse(const nlohmann::json& body) {
-  auto polarity = llm::RequireNumber(body, "polarity", -1.0, 1.0);
-  if (not polarity.has_value()) {
-    return std::unexpected(polarity.error());
+std::vector<NewsItemData> ToNewsItemData(const std::vector<NewsItem>& news) {
+  std::vector<NewsItemData> items;
+  items.reserve(news.size());
+  for (const NewsItem& item : news) {
+    items.push_back(NewsItemData{.title = item.title,
+                                 .publisher = item.source,
+                                 .published_at = FormatIsoDate(item.published_ts_ms),
+                                 .url = item.url,
+                                 .summary = item.description});
   }
-  auto confidence = llm::RequireNumber(body, "confidence", 0.0, 1.0);
-  if (not confidence.has_value()) {
-    return std::unexpected(confidence.error());
-  }
-  auto catalysts = llm::RequireStringArray(body, "catalysts");
-  if (not catalysts.has_value()) {
-    return std::unexpected(catalysts.error());
-  }
-  auto summary = llm::RequireString(body, "summary");
-  if (not summary.has_value()) {
-    return std::unexpected(summary.error());
-  }
-  return ValidatedSentiment{
-      .polarity = *polarity, .confidence = *confidence, .catalysts = *catalysts};
+  return items;
 }
 
 Alignment ComputeAlignment(double polarity, double confidence, Direction direction) {
@@ -117,16 +54,23 @@ Alignment ComputeAlignment(double polarity, double confidence, Direction directi
   return bullish == long_direction ? Alignment::kAligned : Alignment::kOpposed;
 }
 
+std::string BuildRawResponse(const SentimentResultData& result) {
+  const nlohmann::json body{
+      {"polarity", result.polarity},
+      {"confidence", result.confidence},
+      {"catalysts", result.catalysts},
+      {"summary", result.summary},
+  };
+  return body.dump();
+}
+
 }  // namespace
 
-Stage2Result RunStage2(Store& store, MarketDataProvider& provider, LlmClient& llm, int64_t run_id,
-                       Date as_of, const Stage2Config& config,
-                       const std::filesystem::path& prompt_template_path) {
-  const std::string template_text = ReadFile(prompt_template_path);
-
+Stage2Result RunStage2(Store& store, MarketDataProvider& provider, AgentGateway& agent,
+                       int64_t run_id, Date as_of, const Stage2Config& config) {
   std::unordered_map<std::string, const Candidate*> candidates_by_symbol;
   const std::vector<Candidate> candidates = store.GetCandidates(run_id);
-  for (const auto& candidate : candidates) {
+  for (const Candidate& candidate : candidates) {
     candidates_by_symbol.emplace(candidate.symbol, &candidate);
   }
 
@@ -150,44 +94,31 @@ Stage2Result RunStage2(Store& store, MarketDataProvider& provider, LlmClient& ll
     }
     news = SelectRecentNews(std::move(news), config.max_news_items);
 
-    PromptRequest request;
-    request.prompt =
-        RenderPrompt(template_text, symbol, candidate.direction, candidate.promoting_signal, news);
-    request.expected_schema_hint = std::string(kSchemaHint);
+    const SentimentRequestData request{.run_id = run_id,
+                                       .as_of = as_of,
+                                       .symbol = symbol,
+                                       .direction = candidate.direction,
+                                       .promoting_signal = candidate.promoting_signal,
+                                       .news_items = ToNewsItemData(news)};
 
     SentimentRecord record;
     record.run_id = run_id;
     record.symbol = symbol;
 
-    std::string last_error;
-    bool succeeded = false;
-    for (int attempt = 0; attempt < config.llm_attempts and not succeeded; ++attempt) {
-      auto response = llm.Complete(request);
-      if (not response.has_value()) {
-        last_error = response.error().message;
-        continue;
-      }
-      auto validated = ValidateResponse(*response);
-      if (not validated.has_value()) {
-        last_error = validated.error();
-        continue;
-      }
-      record.polarity = validated->polarity;
-      record.confidence = validated->confidence;
-      record.catalysts = validated->catalysts;
+    std::expected<SentimentResultData, std::string> response = agent.AnalyzeSentiment(request);
+    if (response.has_value()) {
+      record.polarity = response->polarity;
+      record.confidence = response->confidence;
+      record.catalysts = response->catalysts;
       record.alignment = ComputeAlignment(record.polarity, record.confidence, candidate.direction);
-      record.raw_response = response->dump();
-      succeeded = true;
-    }
-
-    if (succeeded) {
+      record.raw_response = BuildRawResponse(*response);
       ++result.succeeded;
     } else {
       record.polarity = 0.0;
       record.confidence = 0.0;
       record.catalysts.clear();
       record.alignment = Alignment::kUnavailable;
-      record.raw_response = last_error;
+      record.raw_response = response.error();
       ++result.unavailable;
     }
 

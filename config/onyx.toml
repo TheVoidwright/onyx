@@ -32,5 +32,9 @@ stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
 
-[llm]
-client = "claude_cli"
+[agent]
+sidecar_command = "uv run --project sidecar onyx-sidecar"
+uds_path = ".onyx-agent.sock"
+core_uds_path = ".onyx-core.sock"
+model = "claude-opus-4-8"
+allow_tools = true

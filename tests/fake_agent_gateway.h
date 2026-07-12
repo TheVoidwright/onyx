@@ -1,0 +1,44 @@
+#pragma once
+
+#include <cstddef>
+#include <expected>
+#include <string>
+#include <vector>
+
+#include "onyx/pipeline/agent_gateway.h"
+
+namespace onyx::pipeline {
+
+// Scripts one response per call, in call order, and records every request for
+// inspection. Exhausting the scripted responses yields an error, mirroring a
+// sidecar failure.
+class FakeAgentGateway : public AgentGateway {
+ public:
+  std::vector<std::expected<SentimentResultData, std::string>> sentiment_responses;
+  std::vector<std::expected<AdviseResultData, std::string>> advise_responses;
+  std::vector<SentimentRequestData> sentiment_requests;
+  std::vector<AdviseRequestData> advise_requests;
+
+  std::expected<SentimentResultData, std::string> AnalyzeSentiment(
+      const SentimentRequestData& request) override {
+    sentiment_requests.push_back(request);
+    if (sentiment_index_ >= sentiment_responses.size()) {
+      return std::unexpected("FakeAgentGateway: no more sentiment responses");
+    }
+    return sentiment_responses[sentiment_index_++];
+  }
+
+  std::expected<AdviseResultData, std::string> Advise(const AdviseRequestData& request) override {
+    advise_requests.push_back(request);
+    if (advise_index_ >= advise_responses.size()) {
+      return std::unexpected("FakeAgentGateway: no more advise responses");
+    }
+    return advise_responses[advise_index_++];
+  }
+
+ private:
+  std::size_t sentiment_index_ = 0;
+  std::size_t advise_index_ = 0;
+};
+
+}  // namespace onyx::pipeline

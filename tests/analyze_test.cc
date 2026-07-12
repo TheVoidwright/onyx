@@ -80,7 +80,6 @@ Config MakeConfig() {
   config.macro = MacroConfig{.counter_trend_penalty = 0.5, .sector_tailwind_bonus = 0.10};
   config.levels =
       LevelsConfig{.stop_atr_mult = 1.5, .entry_zone_atr_mult = 0.25, .fallback_rr = 2.0};
-  config.llm = LlmConfig{.client = "test"};
   return config;
 }
 

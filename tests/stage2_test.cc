@@ -1,10 +1,15 @@
+#include <chrono>
+#include <expected>
 #include <filesystem>
-#include <fstream>
+#include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "fake_agent_gateway.h"
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include "onyx/pipeline/stage2_sentiment.h"
 
@@ -15,29 +20,13 @@ Date MakeDate(int year, unsigned month, unsigned day) {
   return Date{std::chrono::year{year}, std::chrono::month{month}, std::chrono::day{day}};
 }
 
-// Scripts one response per Complete() call, in call order. A test that wants
-// symbol-specific behavior relies on candidates being inserted (and thus
-// processed) in a known order.
-class FakeLlmClient : public LlmClient {
- public:
-  explicit FakeLlmClient(std::vector<std::expected<nlohmann::json, LlmError>> responses)
-      : responses_(std::move(responses)) {}
-
-  std::expected<nlohmann::json, LlmError> Complete(const PromptRequest& req) override {
-    prompts_.push_back(req.prompt);
-    if (call_index_ >= responses_.size()) {
-      return std::unexpected(LlmError{"FakeLlmClient: no more scripted responses"});
-    }
-    return responses_[call_index_++];
-  }
-
-  const std::vector<std::string>& prompts() const { return prompts_; }
-
- private:
-  std::vector<std::expected<nlohmann::json, LlmError>> responses_;
-  size_t call_index_ = 0;
-  std::vector<std::string> prompts_;
-};
+SentimentResultData Result(double polarity, double confidence, std::vector<std::string> catalysts,
+                           std::string summary) {
+  return SentimentResultData{.polarity = polarity,
+                             .confidence = confidence,
+                             .catalysts = std::move(catalysts),
+                             .summary = std::move(summary)};
+}
 
 class FakeProvider : public MarketDataProvider {
  public:
@@ -100,24 +89,12 @@ class Stage2Test : public ::testing::Test {
                 ::testing::UnitTest::GetInstance()->current_test_info()->name() + ".db");
     std::filesystem::remove(db_path_);
 
-    template_path_ = std::filesystem::path(::testing::TempDir()) /
-                     (std::string("onyx_stage2_template_") +
-                      ::testing::UnitTest::GetInstance()->current_test_info()->name() + ".md");
-    std::ofstream(template_path_) << "SYMBOL={{SYMBOL}}\n"
-                                     "DIRECTION={{DIRECTION}}\n"
-                                     "PROMOTING_SIGNAL={{PROMOTING_SIGNAL}}\n"
-                                     "NEWS:\n"
-                                     "{{NEWS_ITEMS}}\n";
-
     auto store = Store::Open(db_path_);
     store_ = std::make_unique<Store>(std::move(*store));
     run_id_ = store_->CreateRun("scan", MakeDate(2026, 6, 1), "hash", "v1.0.0");
   }
 
-  void TearDown() override {
-    std::filesystem::remove(db_path_);
-    std::filesystem::remove(template_path_);
-  }
+  void TearDown() override { std::filesystem::remove(db_path_); }
 
   int64_t InsertCandidate(const std::string& symbol, Direction direction,
                           const std::string& promoting_signal) {
@@ -133,18 +110,7 @@ class Stage2Test : public ::testing::Test {
     return store_->InsertCandidate(candidate);
   }
 
-  static nlohmann::json Response(double polarity, double confidence,
-                                 std::vector<std::string> catalysts, std::string summary) {
-    return nlohmann::json{
-        {"polarity", polarity},
-        {"confidence", confidence},
-        {"catalysts", std::move(catalysts)},
-        {"summary", std::move(summary)},
-    };
-  }
-
   std::filesystem::path db_path_;
-  std::filesystem::path template_path_;
   std::unique_ptr<Store> store_;
   int64_t run_id_ = 0;
 };
@@ -152,11 +118,10 @@ class Stage2Test : public ::testing::Test {
 TEST_F(Stage2Test, HappyPathLongAligned) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
-  FakeLlmClient llm({Response(0.6, 0.8, {"earnings beat"}, "Strong quarter.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(0.6, 0.8, {"earnings beat"}, "Strong quarter."));
 
-  const Stage2Config config;
-  const auto result =
-      RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1), config, template_path_);
+  const auto result = RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   EXPECT_EQ(result.processed, 1);
   EXPECT_EQ(result.succeeded, 1);
@@ -178,10 +143,11 @@ TEST_F(Stage2Test, HappyPathLongAligned) {
 TEST_F(Stage2Test, FetchNewsUpperBoundIsAsOf) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
-  FakeLlmClient llm({Response(0.6, 0.8, {"earnings beat"}, "Strong quarter.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(0.6, 0.8, {"earnings beat"}, "Strong quarter."));
 
   const Date as_of = MakeDate(2026, 6, 1);
-  RunStage2(*store_, provider, llm, run_id_, as_of, Stage2Config{}, template_path_);
+  RunStage2(*store_, provider, agent, run_id_, as_of, {});
 
   ASSERT_EQ(provider.news_ranges().size(), 1U);
   EXPECT_EQ(provider.news_ranges()[0].end, as_of);
@@ -190,9 +156,10 @@ TEST_F(Stage2Test, FetchNewsUpperBoundIsAsOf) {
 TEST_F(Stage2Test, ShortAligned) {
   InsertCandidate("AMD", Direction::kShort, "rsi_reversal");
   FakeProvider provider;
-  FakeLlmClient llm({Response(-0.6, 0.8, {"downgrade"}, "Bearish outlook.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(-0.6, 0.8, {"downgrade"}, "Bearish outlook."));
 
-  RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1), Stage2Config{}, template_path_);
+  RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   const auto sentiments = store_->GetSentiment(run_id_);
   ASSERT_EQ(sentiments.size(), 1U);
@@ -202,9 +169,10 @@ TEST_F(Stage2Test, ShortAligned) {
 TEST_F(Stage2Test, OpposedWhenPolaritySignContradictsDirection) {
   InsertCandidate("TSLA", Direction::kLong, "macd_cross");
   FakeProvider provider;
-  FakeLlmClient llm({Response(-0.6, 0.8, {"recall"}, "Negative news.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(-0.6, 0.8, {"recall"}, "Negative news."));
 
-  RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1), Stage2Config{}, template_path_);
+  RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   const auto sentiments = store_->GetSentiment(run_id_);
   ASSERT_EQ(sentiments.size(), 1U);
@@ -214,9 +182,10 @@ TEST_F(Stage2Test, OpposedWhenPolaritySignContradictsDirection) {
 TEST_F(Stage2Test, PolarityAtBoundaryIsNotMixed) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
-  FakeLlmClient llm({Response(0.2, 0.8, {}, "Marginal.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(0.2, 0.8, {}, "Marginal."));
 
-  RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1), Stage2Config{}, template_path_);
+  RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   const auto sentiments = store_->GetSentiment(run_id_);
   ASSERT_EQ(sentiments.size(), 1U);
@@ -226,9 +195,10 @@ TEST_F(Stage2Test, PolarityAtBoundaryIsNotMixed) {
 TEST_F(Stage2Test, PolarityJustBelowBoundaryIsMixed) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
-  FakeLlmClient llm({Response(0.19, 0.8, {}, "Marginal.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(0.19, 0.8, {}, "Marginal."));
 
-  RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1), Stage2Config{}, template_path_);
+  RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   const auto sentiments = store_->GetSentiment(run_id_);
   ASSERT_EQ(sentiments.size(), 1U);
@@ -238,9 +208,10 @@ TEST_F(Stage2Test, PolarityJustBelowBoundaryIsMixed) {
 TEST_F(Stage2Test, ConfidenceAtBoundaryIsNotMixed) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
-  FakeLlmClient llm({Response(0.6, 0.3, {}, "Thin but clear.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(0.6, 0.3, {}, "Thin but clear."));
 
-  RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1), Stage2Config{}, template_path_);
+  RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   const auto sentiments = store_->GetSentiment(run_id_);
   ASSERT_EQ(sentiments.size(), 1U);
@@ -250,45 +221,26 @@ TEST_F(Stage2Test, ConfidenceAtBoundaryIsNotMixed) {
 TEST_F(Stage2Test, ConfidenceJustBelowBoundaryIsMixed) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
-  FakeLlmClient llm({Response(0.6, 0.29, {}, "Too thin.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(0.6, 0.29, {}, "Too thin."));
 
-  RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1), Stage2Config{}, template_path_);
+  RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   const auto sentiments = store_->GetSentiment(run_id_);
   ASSERT_EQ(sentiments.size(), 1U);
   EXPECT_EQ(sentiments[0].alignment, Alignment::kMixed);
 }
 
-TEST_F(Stage2Test, InvalidJsonThenRetrySucceeds) {
-  InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
-  FakeProvider provider;
-  FakeLlmClient llm({
-      std::unexpected(LlmError{"invalid json from model"}),
-      Response(0.5, 0.7, {"catalyst"}, "Recovered on retry."),
-  });
-
-  const auto result = RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1),
-                                Stage2Config{}, template_path_);
-
-  EXPECT_EQ(result.succeeded, 1);
-  EXPECT_EQ(result.unavailable, 0);
-  const auto sentiments = store_->GetSentiment(run_id_);
-  ASSERT_EQ(sentiments.size(), 1U);
-  EXPECT_EQ(sentiments[0].alignment, Alignment::kAligned);
-}
-
-TEST_F(Stage2Test, BothAttemptsFailProducesUnavailableAndContinues) {
+TEST_F(Stage2Test, AgentFailureProducesUnavailableAndContinues) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   InsertCandidate("AMD", Direction::kShort, "rsi_reversal");
   FakeProvider provider;
-  FakeLlmClient llm({
-      std::unexpected(LlmError{"first failure"}),
-      std::unexpected(LlmError{"second failure"}),
-      Response(-0.6, 0.8, {"downgrade"}, "Bearish."),
-  });
+  FakeAgentGateway agent;
+  // NVDA sorts first (inserted first), so it gets the error; AMD succeeds.
+  agent.sentiment_responses.push_back(std::unexpected("sidecar error"));
+  agent.sentiment_responses.push_back(Result(-0.6, 0.8, {"downgrade"}, "Bearish."));
 
-  const auto result = RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1),
-                                Stage2Config{}, template_path_);
+  const auto result = RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   EXPECT_EQ(result.processed, 2);
   EXPECT_EQ(result.succeeded, 1);
@@ -296,14 +248,13 @@ TEST_F(Stage2Test, BothAttemptsFailProducesUnavailableAndContinues) {
 
   const auto sentiments = store_->GetSentiment(run_id_);
   ASSERT_EQ(sentiments.size(), 2U);
-
   for (const auto& record : sentiments) {
     if (record.symbol == "NVDA") {
       EXPECT_EQ(record.alignment, Alignment::kUnavailable);
       EXPECT_DOUBLE_EQ(record.polarity, 0.0);
       EXPECT_DOUBLE_EQ(record.confidence, 0.0);
       EXPECT_TRUE(record.catalysts.empty());
-      EXPECT_EQ(record.raw_response, "second failure");
+      EXPECT_EQ(record.raw_response, "sidecar error");
     } else if (record.symbol == "AMD") {
       EXPECT_EQ(record.alignment, Alignment::kAligned);
     } else {
@@ -327,10 +278,10 @@ TEST_F(Stage2Test, ResumabilitySkipsExistingSentimentRows) {
   store_->InsertSentiment(existing);
 
   FakeProvider provider;
-  FakeLlmClient llm({Response(-0.6, 0.8, {"downgrade"}, "Bearish.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(-0.6, 0.8, {"downgrade"}, "Bearish."));
 
-  const auto result = RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1),
-                                Stage2Config{}, template_path_);
+  const auto result = RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   EXPECT_EQ(result.processed, 1);
   EXPECT_EQ(result.succeeded, 1);
@@ -353,17 +304,17 @@ TEST_F(Stage2Test, ProviderNewsErrorStillProcessesWithNoRecentNews) {
   FakeProvider provider;
   provider.SetNewsError("NVDA",
                         ProviderError{.http_status = 500, .message = "provider unavailable"});
-  FakeLlmClient llm({Response(0.5, 0.5, {}, "No news available.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(0.5, 0.5, {}, "No news available."));
 
-  const auto result = RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1),
-                                Stage2Config{}, template_path_);
+  const auto result = RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
   EXPECT_EQ(result.succeeded, 1);
-  ASSERT_EQ(llm.prompts().size(), 1U);
-  EXPECT_NE(llm.prompts()[0].find("NEWS:\nNO RECENT NEWS"), std::string::npos);
+  ASSERT_EQ(agent.sentiment_requests.size(), 1U);
+  EXPECT_TRUE(agent.sentiment_requests[0].news_items.empty());
 }
 
-TEST_F(Stage2Test, TemplatePlaceholdersAreRendered) {
+TEST_F(Stage2Test, RequestCarriesStructuredFields) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
   NewsItem item;
@@ -374,17 +325,21 @@ TEST_F(Stage2Test, TemplatePlaceholdersAreRendered) {
   item.url = "https://example.com/a";
   item.source = "Reuters";
   provider.SetNews("NVDA", {item});
-  FakeLlmClient llm({Response(0.5, 0.5, {}, "OK.")});
+  FakeAgentGateway agent;
+  agent.sentiment_responses.push_back(Result(0.5, 0.5, {}, "OK."));
 
-  RunStage2(*store_, provider, llm, run_id_, MakeDate(2026, 6, 1), Stage2Config{}, template_path_);
+  RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
-  ASSERT_EQ(llm.prompts().size(), 1U);
-  const std::string& prompt = llm.prompts()[0];
-  EXPECT_NE(prompt.find("SYMBOL=NVDA"), std::string::npos);
-  EXPECT_NE(prompt.find("DIRECTION=long"), std::string::npos);
-  EXPECT_NE(prompt.find("PROMOTING_SIGNAL=sma_cross_20_50"), std::string::npos);
-  EXPECT_NE(prompt.find("[Reuters, 2025-06-01] Big product launch — New chip announced"),
-            std::string::npos);
+  ASSERT_EQ(agent.sentiment_requests.size(), 1U);
+  const SentimentRequestData& request = agent.sentiment_requests[0];
+  EXPECT_EQ(request.symbol, "NVDA");
+  EXPECT_EQ(request.direction, Direction::kLong);
+  EXPECT_EQ(request.promoting_signal, "sma_cross_20_50");
+  ASSERT_EQ(request.news_items.size(), 1U);
+  EXPECT_EQ(request.news_items[0].title, "Big product launch");
+  EXPECT_EQ(request.news_items[0].publisher, "Reuters");
+  EXPECT_EQ(request.news_items[0].published_at, "2025-06-01");
+  EXPECT_EQ(request.news_items[0].summary, "New chip announced");
 }
 
 }  // namespace

@@ -11,12 +11,13 @@
 #include "ipc/onyx_service.h"
 #include <CLI/CLI.hpp>
 
+#include "onyx/agent/grpc_agent_gateway.h"
+#include "onyx/agent/sidecar_process.h"
 #include "onyx/core/config.h"
 #include "onyx/data/polygon_provider.h"
 #include "onyx/data/store.h"
 #include "onyx/domain/date.h"
 #include "onyx/domain/enums.h"
-#include "onyx/llm/claude_cli_client.h"
 #include "onyx/pipeline/analyze_symbol.h"
 #include "onyx/pipeline/fetch.h"
 #include "onyx/pipeline/outcome_eval.h"
@@ -72,8 +73,7 @@ int RunFetchCommand(const std::string& db_path, const std::string& config_path, 
 }
 
 int RunScanCommand(const std::string& db_path, const std::string& config_path,
-                   const std::string& as_of_str, bool stage1_only, const std::string& prompts_dir,
-                   const std::string& reports_dir) {
+                   const std::string& as_of_str, bool stage1_only, const std::string& reports_dir) {
   auto config = onyx::LoadConfig(config_path);
   if (not config.has_value()) {
     std::println(stderr, "onyx scan: {}", config.error());
@@ -115,7 +115,24 @@ int RunScanCommand(const std::string& db_path, const std::string& config_path,
     return 0;
   }
 
-  onyx::llm::ClaudeCliClient llm;
+  // Host OnyxService in-process on our own store so the sidecar's callbacks
+  // (provenance writes, store-read MCP tools) work without `onyx serve`
+  // running; the service's store mutex preserves single-writer discipline.
+  auto core_server = onyx::ipc::StartServer(*store, *config, config->agent.core_uds_path);
+  if (not core_server.has_value()) {
+    std::println(stderr, "onyx scan: {}", core_server.error());
+    return 1;
+  }
+
+  onyx::agent::SidecarProcess sidecar;
+  auto sidecar_ready = sidecar.EnsureStarted(config->agent.sidecar_command, config->agent.uds_path,
+                                             config->agent.core_uds_path, config->agent.model);
+  if (not sidecar_ready.has_value()) {
+    std::println(stderr, "onyx scan: {}", sidecar_ready.error());
+    return 1;
+  }
+  onyx::agent::GrpcAgentGateway agent(config->agent.uds_path);
+
   auto provider = onyx::data::PolygonProvider::FromEnv();
   const bool have_provider = provider.has_value();
   if (not have_provider) {
@@ -127,16 +144,15 @@ int RunScanCommand(const std::string& db_path, const std::string& config_path,
   const auto macro = onyx::quant::ComputeMacroContext(*store, *as_of, config->macro);
 
   if (have_provider) {
-    const auto stage2_prompt = std::filesystem::path(prompts_dir) / "stage2_sentiment.md";
-    const onyx::pipeline::Stage2Result stage2_result = onyx::pipeline::RunStage2(
-        *store, *provider, llm, result->run_id, *as_of, {}, stage2_prompt);
+    const onyx::pipeline::Stage2Result stage2_result =
+        onyx::pipeline::RunStage2(*store, *provider, agent, result->run_id, *as_of, {});
     std::println("stage 2: processed {}, succeeded {}, unavailable {}", stage2_result.processed,
                  stage2_result.succeeded, stage2_result.unavailable);
   }
 
-  const auto stage3_prompt = std::filesystem::path(prompts_dir) / "stage3_advisory.md";
+  const onyx::pipeline::Stage3Config stage3_config{.allow_tools = config->agent.allow_tools};
   const onyx::pipeline::Stage3Result stage3_result =
-      onyx::pipeline::RunStage3(*store, llm, result->run_id, macro, {}, stage3_prompt);
+      onyx::pipeline::RunStage3(*store, agent, result->run_id, *as_of, macro, stage3_config);
   std::println("stage 3: candidates {}, picks {}, llm_used {}", stage3_result.candidates_in,
                stage3_result.picks_out, stage3_result.llm_used);
 
@@ -371,20 +387,14 @@ int main(int argc, char** argv) {
     bool scan_stage1_only = false;
     scan_cmd->add_flag("--stage1-only", scan_stage1_only,
                        "Stop after Stage 1 screening; skip sentiment, advisory, and report");
-    std::string scan_prompts_dir = "prompts";
-    scan_cmd
-        ->add_option("--prompts-dir", scan_prompts_dir,
-                     "Directory holding stage2_sentiment.md and stage3_advisory.md, "
-                     "relative to the current working directory")
-        ->capture_default_str();
     std::string scan_reports_dir = "reports";
     scan_cmd
         ->add_option("--reports-dir", scan_reports_dir,
                      "Directory to write the markdown report into (created if missing)")
         ->capture_default_str();
     scan_cmd->callback([&] {
-      exit_code = RunScanCommand(db_path, config_path, scan_as_of, scan_stage1_only,
-                                 scan_prompts_dir, scan_reports_dir);
+      exit_code =
+          RunScanCommand(db_path, config_path, scan_as_of, scan_stage1_only, scan_reports_dir);
     });
 
     auto* analyze_cmd = app.add_subcommand("analyze", "On-demand analysis for a single symbol");

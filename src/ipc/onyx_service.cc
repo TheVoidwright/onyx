@@ -241,6 +241,33 @@ grpc::Status OnyxServiceImpl::RecordProvenance(grpc::ServerContext* /*context*/,
   return grpc::Status::OK;
 }
 
+ServerHandle::ServerHandle(std::unique_ptr<OnyxServiceImpl> service,
+                           std::unique_ptr<grpc::Server> server)
+    : service_(std::move(service)), server_(std::move(server)) {}
+
+ServerHandle::ServerHandle(ServerHandle&&) noexcept = default;
+ServerHandle& ServerHandle::operator=(ServerHandle&&) noexcept = default;
+
+ServerHandle::~ServerHandle() {
+  if (server_ != nullptr) {
+    server_->Shutdown();
+  }
+}
+
+std::expected<ServerHandle, std::string> StartServer(Store& store, const Config& config,
+                                                     const std::string& uds_path) {
+  auto service = std::make_unique<OnyxServiceImpl>(store, config);
+
+  grpc::ServerBuilder builder;
+  builder.AddListeningPort("unix:" + uds_path, grpc::InsecureServerCredentials());
+  builder.RegisterService(service.get());
+  std::unique_ptr<grpc::Server> server = builder.BuildAndStart();
+  if (server == nullptr) {
+    return std::unexpected("failed to start gRPC server on unix:" + uds_path);
+  }
+  return ServerHandle(std::move(service), std::move(server));
+}
+
 std::expected<void, std::string> RunServer(const std::string& uds_path,
                                            const std::filesystem::path& db_path,
                                            const std::filesystem::path& config_path) {
@@ -253,31 +280,20 @@ std::expected<void, std::string> RunServer(const std::string& uds_path,
     return std::unexpected(store.error());
   }
 
-  OnyxServiceImpl service(*store, *config);
-
-  grpc::ServerBuilder builder;
-  builder.AddListeningPort("unix:" + uds_path, grpc::InsecureServerCredentials());
-  builder.RegisterService(&service);
-  std::unique_ptr<grpc::Server> server = builder.BuildAndStart();
-  if (server == nullptr) {
-    return std::unexpected("failed to start gRPC server on unix:" + uds_path);
+  std::expected<ServerHandle, std::string> handle = StartServer(*store, *config, uds_path);
+  if (not handle.has_value()) {
+    return std::unexpected(handle.error());
   }
 
   g_shutdown_requested.store(false);
   std::signal(SIGINT, HandleShutdownSignal);
   std::signal(SIGTERM, HandleShutdownSignal);
 
-  std::thread shutdown_waiter([&server] {
-    while (not g_shutdown_requested.load()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    server->Shutdown();
-  });
-
   std::println(stderr, "onyx serve: listening on unix:{}", uds_path);
-  server->Wait();
-  shutdown_waiter.join();
-
+  while (not g_shutdown_requested.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  // handle's destructor shuts the server down as this scope exits.
   return {};
 }
 

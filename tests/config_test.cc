@@ -44,8 +44,8 @@ stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
 
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml";
 
 class ConfigTest : public ::testing::Test {
@@ -86,7 +86,48 @@ TEST_F(ConfigTest, RoundTripLoadsAllFields) {
   EXPECT_DOUBLE_EQ(config->levels.stop_atr_mult, 1.5);
   EXPECT_DOUBLE_EQ(config->levels.entry_zone_atr_mult, 0.25);
   EXPECT_DOUBLE_EQ(config->levels.fallback_rr, 2.0);
-  EXPECT_EQ(config->llm.client, "claude_cli");
+  EXPECT_EQ(config->agent.model, "claude-opus-4-8");
+  // Keys absent from the [agent] block keep the struct defaults.
+  EXPECT_EQ(config->agent.sidecar_command, "uv run --project sidecar onyx-sidecar");
+  EXPECT_EQ(config->agent.uds_path, ".onyx-agent.sock");
+  EXPECT_EQ(config->agent.core_uds_path, ".onyx-core.sock");
+  EXPECT_TRUE(config->agent.allow_tools);
+}
+
+TEST_F(ConfigTest, AgentSectionIsOptionalAndDefaults) {
+  Write(R"toml(
+[provider]
+name = "polygon"
+[universe]
+top_n = 1000
+min_price = 5.0
+min_avg_dollar_volume = 10000000.0
+min_history_bars = 250
+[screen]
+promote_top_n = 150
+[weights]
+sma_cross_20_50 = 0.15
+sma_cross_50_200 = 0.15
+rsi_reversal = 0.15
+macd_cross = 0.10
+volume_anomaly = 0.20
+sr_breakout = 0.25
+sr_bounce = 0.20
+agreement_bonus_per_signal = 0.10
+agreement_bonus_cap = 0.30
+[macro]
+counter_trend_penalty = 0.5
+sector_tailwind_bonus = 0.10
+[levels]
+stop_atr_mult = 1.5
+entry_zone_atr_mult = 0.25
+fallback_rr = 2.0
+)toml");
+  auto config = LoadConfig(path_);
+  ASSERT_TRUE(config.has_value()) << config.error();
+  EXPECT_EQ(config->agent.sidecar_command, "uv run --project sidecar onyx-sidecar");
+  EXPECT_EQ(config->agent.model, "claude-opus-4-8");
+  EXPECT_TRUE(config->agent.allow_tools);
 }
 
 TEST_F(ConfigTest, MacroDefaultsWhenOptionalKeysAbsent) {
@@ -118,8 +159,8 @@ sector_tailwind_bonus = 0.10
 stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml");
   auto config = LoadConfig(path_);
   ASSERT_TRUE(config.has_value()) << config.error();
@@ -145,8 +186,8 @@ sector_tailwind_bonus = 0.10
 stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml");
   auto config = LoadConfig(path_);
   ASSERT_FALSE(config.has_value());
@@ -180,8 +221,8 @@ sector_tailwind_bonus = 0.10
 stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml");
   auto config = LoadConfig(path_);
   ASSERT_FALSE(config.has_value());
@@ -216,8 +257,8 @@ sector_tailwind_bonus = 0.10
 stop_atr_mult = 0.2
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml");
   auto config = LoadConfig(path_);
   ASSERT_FALSE(config.has_value());
@@ -253,8 +294,8 @@ sector_tailwind_bonus = 0.10
 stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 0.0
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml");
   auto config = LoadConfig(path_);
   ASSERT_FALSE(config.has_value());
@@ -289,8 +330,8 @@ sector_tailwind_bonus = 0.10
 stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml");
   auto config = LoadConfig(path_);
   ASSERT_FALSE(config.has_value());
@@ -325,8 +366,8 @@ sector_tailwind_bonus = 0.10
 stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml");
   auto config = LoadConfig(path_);
   ASSERT_FALSE(config.has_value());
@@ -361,8 +402,8 @@ sector_tailwind_bonus = 0.10
 stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml");
   auto config = LoadConfig(path_);
   ASSERT_FALSE(config.has_value());
@@ -397,8 +438,8 @@ sector_tailwind_bonus = 0.10
 stop_atr_mult = 1.5
 entry_zone_atr_mult = 0.25
 fallback_rr = 2.0
-[llm]
-client = "claude_cli"
+[agent]
+model = "claude-opus-4-8"
 )toml");
   auto config = LoadConfig(path_);
   ASSERT_FALSE(config.has_value());

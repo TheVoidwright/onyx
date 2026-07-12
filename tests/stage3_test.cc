@@ -1,12 +1,13 @@
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "fake_agent_gateway.h"
 #include <gtest/gtest.h>
-#include <nlohmann/json.hpp>
 
 #include "onyx/data/store.h"
 #include "onyx/domain/enums.h"
@@ -14,28 +15,6 @@
 
 namespace onyx::pipeline {
 namespace {
-
-class FakeLlmClient : public LlmClient {
- public:
-  explicit FakeLlmClient(std::vector<std::expected<nlohmann::json, LlmError>> responses)
-      : responses_(std::move(responses)) {}
-
-  std::expected<nlohmann::json, LlmError> Complete(const PromptRequest& req) override {
-    requests_.push_back(req);
-    if (calls_ >= responses_.size()) {
-      return std::unexpected(LlmError{"fake client exhausted"});
-    }
-    return responses_[calls_++];
-  }
-
-  [[nodiscard]] int Calls() const { return static_cast<int>(calls_); }
-  [[nodiscard]] const std::vector<PromptRequest>& Requests() const { return requests_; }
-
- private:
-  std::vector<std::expected<nlohmann::json, LlmError>> responses_;
-  std::vector<PromptRequest> requests_;
-  std::size_t calls_ = 0;
-};
 
 Date MakeDate(int year, unsigned month, unsigned day) {
   return Date{std::chrono::year{year}, std::chrono::month{month}, std::chrono::day{day}};
@@ -61,17 +40,14 @@ Candidate MakeCandidate(int64_t run_id, const std::string& symbol, int rank,
   return candidate;
 }
 
-nlohmann::json MakePick(const std::string& symbol, int rank, const std::string& narrative,
-                        std::vector<std::string> flags = {}) {
-  return {
-      {"symbol", symbol}, {"rank", rank}, {"narrative", narrative}, {"flags", std::move(flags)}};
+PickData MakePick(const std::string& symbol, int rank, const std::string& narrative,
+                  std::vector<std::string> flags = {}) {
+  return PickData{
+      .symbol = symbol, .rank = rank, .narrative_md = narrative, .flags = std::move(flags)};
 }
 
-nlohmann::json MakeResponse(std::vector<nlohmann::json> picks, const std::string& market_note) {
-  nlohmann::json body;
-  body["picks"] = std::move(picks);
-  body["market_note"] = market_note;
-  return body;
+AdviseResultData MakeResponse(std::vector<PickData> picks, const std::string& market_note) {
+  return AdviseResultData{.picks = std::move(picks), .market_note = market_note};
 }
 
 class Stage3Test : public ::testing::Test {
@@ -81,12 +57,6 @@ class Stage3Test : public ::testing::Test {
                (std::string("onyx_stage3_test_") +
                 ::testing::UnitTest::GetInstance()->current_test_info()->name() + ".db");
     std::filesystem::remove(db_path_);
-
-    prompt_path_ = std::filesystem::path(::testing::TempDir()) /
-                   (std::string("onyx_stage3_prompt_") +
-                    ::testing::UnitTest::GetInstance()->current_test_info()->name() + ".md");
-    std::ofstream prompt(prompt_path_);
-    prompt << "MACRO:\n{{MACRO_CONTEXT}}\nCANDIDATES:\n{{CANDIDATES_JSON}}\n";
 
     auto store = Store::Open(db_path_);
     ASSERT_TRUE(store.has_value()) << store.error();
@@ -100,18 +70,18 @@ class Stage3Test : public ::testing::Test {
     macro_.sector_relative_strength = {{"XLK", 1.5}, {"XLE", -0.8}};
   }
 
-  void TearDown() override {
-    std::filesystem::remove(db_path_);
-    std::filesystem::remove(prompt_path_);
-  }
+  void TearDown() override { std::filesystem::remove(db_path_); }
 
   int64_t SeedCandidate(const std::string& symbol, int rank,
                         const std::string& status = "screened") {
     return store_->InsertCandidate(MakeCandidate(run_id_, symbol, rank, status));
   }
 
+  Stage3Result Run(FakeAgentGateway& agent, const Stage3Config& config) {
+    return RunStage3(*store_, agent, run_id_, MakeDate(2026, 7, 12), macro_, config);
+  }
+
   std::filesystem::path db_path_;
-  std::filesystem::path prompt_path_;
   std::unique_ptr<Store> store_;
   int64_t run_id_ = 0;
   MacroContext macro_;
@@ -123,25 +93,22 @@ TEST_F(Stage3Test, HappyPathPersistsPicksAndMarketNote) {
   SeedCandidate("GOOG", 3);
   SeedCandidate("AMZN", 4);
 
-  const nlohmann::json response =
+  FakeAgentGateway agent;
+  agent.advise_responses.push_back(
       MakeResponse({MakePick("MSFT", 1, "Strong breakout with confirming volume."),
                     MakePick("AAPL", 2, "Reversal setup, sentiment mixed.", {"mixed signal"}),
                     MakePick("GOOG", 3, "Trend continuation.")},
-                   "Risk-on tape, tech leading.");
+                   "Risk-on tape, tech leading."));
+  const Stage3Config config{.max_picks = 3, .min_picks = 2};
 
-  FakeLlmClient llm({response});
-  Stage3Config config{.max_picks = 3, .min_picks = 2, .llm_attempts = 2};
-
-  const Stage3Result result = RunStage3(*store_, llm, run_id_, macro_, config, prompt_path_);
+  const Stage3Result result = Run(agent, config);
 
   EXPECT_EQ(result.candidates_in, 4);
   EXPECT_EQ(result.picks_out, 3);
   EXPECT_TRUE(result.llm_used);
-  EXPECT_EQ(llm.Calls(), 1);
-
-  ASSERT_FALSE(llm.Requests().empty());
-  EXPECT_NE(llm.Requests().front().prompt.find("risk_on"), std::string::npos);
-  EXPECT_NE(llm.Requests().front().prompt.find("MSFT"), std::string::npos);
+  ASSERT_EQ(agent.advise_requests.size(), 1U);
+  EXPECT_EQ(agent.advise_requests.front().macro.trend_regime, "risk_on");
+  EXPECT_EQ(agent.advise_requests.front().candidates.size(), 4U);
 
   const std::vector<Advisory> advisories = store_->GetAdvisories(run_id_);
   ASSERT_EQ(advisories.size(), 4U);  // 3 picks + market note
@@ -164,23 +131,22 @@ TEST_F(Stage3Test, HappyPathPersistsPicksAndMarketNote) {
   EXPECT_NE(aapl->flags_json.find("mixed signal"), std::string::npos);
 }
 
-TEST_F(Stage3Test, BadSymbolRetriesThenFallsBack) {
+TEST_F(Stage3Test, InvalidSymbolFallsBack) {
   SeedCandidate("AAPL", 1);
   SeedCandidate("MSFT", 2);
   SeedCandidate("GOOG", 3);
 
-  const nlohmann::json bad_symbol_response =
-      MakeResponse({MakePick("ZZZZ", 1, "Not a real candidate.")}, "note");
+  FakeAgentGateway agent;
+  agent.advise_responses.push_back(
+      MakeResponse({MakePick("ZZZZ", 1, "Not a real candidate.")}, "note"));
+  const Stage3Config config{.max_picks = 3, .min_picks = 1};
 
-  FakeLlmClient llm({bad_symbol_response, bad_symbol_response});
-  Stage3Config config{.max_picks = 3, .min_picks = 1, .llm_attempts = 2};
-
-  const Stage3Result result = RunStage3(*store_, llm, run_id_, macro_, config, prompt_path_);
+  const Stage3Result result = Run(agent, config);
 
   EXPECT_EQ(result.candidates_in, 3);
   EXPECT_EQ(result.picks_out, 3);
   EXPECT_FALSE(result.llm_used);
-  EXPECT_EQ(llm.Calls(), 2);
+  EXPECT_EQ(agent.advise_requests.size(), 1U);  // single call, no retries
 
   const std::vector<Advisory> advisories = store_->GetAdvisories(run_id_);
   ASSERT_EQ(advisories.size(), 3U);
@@ -194,45 +160,42 @@ TEST_F(Stage3Test, BadSymbolRetriesThenFallsBack) {
   EXPECT_EQ(advisories[2].symbol, "GOOG");
 }
 
-TEST_F(Stage3Test, DuplicateRankRetriesThenSucceeds) {
+TEST_F(Stage3Test, DuplicateRankFallsBack) {
   SeedCandidate("AAPL", 1);
   SeedCandidate("MSFT", 2);
   SeedCandidate("GOOG", 3);
 
-  const nlohmann::json duplicate_rank_response = MakeResponse(
-      {MakePick("AAPL", 1, "First."), MakePick("MSFT", 1, "Also first, invalid.")}, "note");
-  const nlohmann::json valid_response =
-      MakeResponse({MakePick("AAPL", 1, "Leader."), MakePick("MSFT", 2, "Second.")}, "note two");
+  FakeAgentGateway agent;
+  agent.advise_responses.push_back(MakeResponse(
+      {MakePick("AAPL", 1, "First."), MakePick("MSFT", 1, "Also first, invalid.")}, "note"));
+  const Stage3Config config{.max_picks = 3, .min_picks = 1};
 
-  FakeLlmClient llm({duplicate_rank_response, valid_response});
-  Stage3Config config{.max_picks = 3, .min_picks = 1, .llm_attempts = 2};
-
-  const Stage3Result result = RunStage3(*store_, llm, run_id_, macro_, config, prompt_path_);
+  const Stage3Result result = Run(agent, config);
 
   EXPECT_EQ(result.candidates_in, 3);
-  EXPECT_EQ(result.picks_out, 2);
-  EXPECT_TRUE(result.llm_used);
-  EXPECT_EQ(llm.Calls(), 2);
+  EXPECT_EQ(result.picks_out, 3);
+  EXPECT_FALSE(result.llm_used);
+  EXPECT_EQ(agent.advise_requests.size(), 1U);
 
   const std::vector<Advisory> advisories = store_->GetAdvisories(run_id_);
-  const auto aapl =
-      std::ranges::find_if(advisories, [](const Advisory& a) { return a.symbol == "AAPL"; });
-  ASSERT_NE(aapl, advisories.end());
-  EXPECT_EQ(aapl->narrative_md, "Leader.");
+  ASSERT_EQ(advisories.size(), 3U);
+  for (const Advisory& advisory : advisories) {
+    EXPECT_NE(advisory.flags_json.find("llm_unavailable"), std::string::npos);
+  }
 }
 
-TEST_F(Stage3Test, TotalLlmFailureFallsBackDeterministically) {
+TEST_F(Stage3Test, AgentErrorFallsBackDeterministically) {
   SeedCandidate("AAPL", 1);
   SeedCandidate("MSFT", 2);
   SeedCandidate("GOOG", 3);
   SeedCandidate("AMZN", 4);
   SeedCandidate("META", 5);
 
-  FakeLlmClient llm(
-      {std::unexpected(LlmError{"cli exit 1"}), std::unexpected(LlmError{"cli exit 1"})});
-  Stage3Config config{.max_picks = 3, .min_picks = 2, .llm_attempts = 2};
+  FakeAgentGateway agent;
+  agent.advise_responses.push_back(std::unexpected("sidecar error"));
+  const Stage3Config config{.max_picks = 3, .min_picks = 2};
 
-  const Stage3Result result = RunStage3(*store_, llm, run_id_, macro_, config, prompt_path_);
+  const Stage3Result result = Run(agent, config);
 
   EXPECT_EQ(result.candidates_in, 5);
   EXPECT_EQ(result.picks_out, 3);
@@ -252,15 +215,14 @@ TEST_F(Stage3Test, CounterTrendFlagPropagatesFromCandidateStatus) {
   SeedCandidate("CTS", 1, "counter_trend");
   SeedCandidate("NRM", 2, "screened");
 
-  const nlohmann::json response =
+  FakeAgentGateway agent;
+  agent.advise_responses.push_back(
       MakeResponse({MakePick("CTS", 1, "Fighting the tape but strong signal."),
                     MakePick("NRM", 2, "Clean setup.")},
-                   "note");
+                   "note"));
+  const Stage3Config config{.max_picks = 2, .min_picks = 1};
 
-  FakeLlmClient llm({response});
-  Stage3Config config{.max_picks = 2, .min_picks = 1, .llm_attempts = 1};
-
-  const Stage3Result result = RunStage3(*store_, llm, run_id_, macro_, config, prompt_path_);
+  const Stage3Result result = Run(agent, config);
   EXPECT_TRUE(result.llm_used);
 
   const std::vector<Advisory> advisories = store_->GetAdvisories(run_id_);

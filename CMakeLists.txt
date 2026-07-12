@@ -236,8 +236,6 @@ add_library(
   src/pipeline/fetch.cc
   src/pipeline/stage1_screen.cc
   src/pipeline/analyze_symbol.cc
-  src/llm/json_validation.cc
-  src/llm/claude_cli_client.cc
   src/pipeline/stage2_sentiment.cc
   src/pipeline/stage3_advisory.cc
   src/pipeline/outcome_eval.cc
@@ -271,9 +269,17 @@ target_include_directories(onyx_ipc PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(onyx_ipc PUBLIC onyx_core onyx_proto ${ONYX_GRPC_LIB})
 target_compile_features(onyx_ipc PUBLIC cxx_std_23)
 
+# --- onyx_agent: AgentService client + sidecar process management ----------
+# Links agent_proto (and therefore proto/gRPC); onyx_core must not depend on
+# it. Maps the domain-typed AgentGateway to/from proto over a UDS channel.
+add_library(onyx_agent STATIC src/agent/grpc_agent_gateway.cc src/agent/sidecar_process.cc)
+target_include_directories(onyx_agent PUBLIC "${CMAKE_SOURCE_DIR}/include")
+target_link_libraries(onyx_agent PUBLIC onyx_core agent_proto ${ONYX_GRPC_LIB})
+target_compile_features(onyx_agent PUBLIC cxx_std_23)
+
 # --- onyx: CLI binary ------------------------------------------------------
 add_executable(onyx src/cli/main.cpp)
-target_link_libraries(onyx PRIVATE onyx_ipc CLI11::CLI11)
+target_link_libraries(onyx PRIVATE onyx_ipc onyx_agent CLI11::CLI11)
 target_compile_features(onyx PRIVATE cxx_std_23)
 
 # --- Tests ------------------------------------------------------------------
@@ -297,8 +303,6 @@ add_executable(
   tests/fetch_test.cc
   tests/stage1_test.cc
   tests/analyze_test.cc
-  tests/llm_validation_test.cc
-  tests/claude_cli_client_test.cc
   tests/stage2_test.cc
   tests/stage3_test.cc
   tests/report_test.cc
@@ -308,7 +312,6 @@ target_link_libraries(onyx_tests PRIVATE onyx_core GTest::gtest_main)
 target_include_directories(onyx_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(
   onyx_tests PRIVATE ONYX_TEST_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures"
-                     ONYX_PROMPTS_DIR="${CMAKE_SOURCE_DIR}/prompts"
 )
 target_compile_features(onyx_tests PRIVATE cxx_std_23)
 
@@ -318,8 +321,15 @@ gtest_discover_tests(onyx_tests)
 # onyx_ipc_tests links onyx_ipc (and therefore proto/gRPC) so the
 # domain<->proto mapper tests live in their own binary; onyx_tests stays free
 # of any proto dependency.
-add_executable(onyx_ipc_tests tests/proto_mappers_test.cc tests/onyx_service_test.cc)
-target_link_libraries(onyx_ipc_tests PRIVATE onyx_ipc GTest::gtest_main)
+add_executable(
+  onyx_ipc_tests
+  tests/proto_mappers_test.cc
+  tests/onyx_service_test.cc
+  tests/start_server_test.cc
+  tests/grpc_agent_gateway_test.cc
+  tests/sidecar_process_test.cc
+)
+target_link_libraries(onyx_ipc_tests PRIVATE onyx_ipc onyx_agent GTest::gtest_main)
 target_include_directories(onyx_ipc_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(onyx_ipc_tests PRIVATE cxx_std_23)
 gtest_discover_tests(onyx_ipc_tests)

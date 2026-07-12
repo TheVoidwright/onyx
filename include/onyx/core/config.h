@@ -39,8 +39,12 @@ struct ScreenConfig {
   int promote_top_n;
 };
 
-struct LlmConfig {
-  std::string client;
+struct AgentConfig {
+  std::string sidecar_command = "uv run --project sidecar onyx-sidecar";
+  std::string uds_path = ".onyx-agent.sock";
+  std::string core_uds_path = ".onyx-core.sock";
+  std::string model = "claude-opus-4-8";
+  bool allow_tools = true;
 };
 
 struct Config {
@@ -49,14 +53,16 @@ struct Config {
   WeightsConfig weights;
   MacroConfig macro;
   LevelsConfig levels;
-  LlmConfig llm;
+  AgentConfig agent;
   std::string provider_name;
 };
 
 // Parses the TOML at toml_path into a typed Config. Missing required sections
 // or keys yield std::unexpected with a precise message. Within [macro], the
 // spy_symbol and sector_etfs keys are optional and fall back to the struct
-// defaults above; every other section/key is required.
+// defaults above. The entire [agent] section and each of its keys are
+// optional, falling back to the AgentConfig defaults. Every other
+// section/key is required.
 std::expected<Config, std::string> LoadConfig(const std::filesystem::path& toml_path);
 
 // Stable, run-to-run reproducible hash of every Config field. Serializes all
