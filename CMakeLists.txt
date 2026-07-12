@@ -200,6 +200,21 @@ onyx_add_proto_library(
   GRPC_LIB ${ONYX_GRPC_LIB}
 )
 
+# --- agent_proto: AgentService stubs, served by the Python sidecar --------
+# agent.proto imports onyx/v1/onyx.proto, so its generated code references
+# onyx.pb.h types and must link against onyx_proto.
+onyx_add_proto_library(
+  agent_proto
+  PROTO "${CMAKE_SOURCE_DIR}/proto/onyx/v1/agent.proto"
+  IMPORT_DIR "${CMAKE_SOURCE_DIR}/proto"
+  IMPORT_PROTOS "${CMAKE_SOURCE_DIR}/proto/onyx/v1/onyx.proto"
+  PROTOC_TARGET ${ONYX_PROTOC_TARGET}
+  GRPC_PLUGIN_TARGET ${ONYX_GRPC_PLUGIN_TARGET}
+  PROTOBUF_LIB ${ONYX_PROTOBUF_LIB}
+  GRPC_LIB ${ONYX_GRPC_LIB}
+)
+target_link_libraries(agent_proto PUBLIC onyx_proto)
+
 # --- onyx_core: business-logic library (no protobuf/grpc dependency) ------
 add_library(
   onyx_core STATIC

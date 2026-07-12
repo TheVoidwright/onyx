@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+package onyx.v1;
+
+import "onyx/v1/onyx.proto";
+
+// AgentService is served by the Python Agent SDK sidecar over a Unix domain
+// socket. The C++ core sends structured analysis data and receives validated,
+// structured results; prompt engineering, model selection, tool use, retries,
+// and output validation live entirely on the sidecar side. Errors surface as
+// gRPC status codes; the core maps failures to its deterministic fallbacks.
+
+message PingRequest {}
+
+message PingResponse {
+  string version = 1;
+  string model = 2;
+}
+
+message NewsItem {
+  string title = 1;
+  string publisher = 2;
+  string published_at = 3;
+  string url = 4;
+  string summary = 5;
+}
+
+message AnalyzeSentimentRequest {
+  int64 run_id = 1;
+  string as_of_date = 2;
+  string symbol = 3;
+  Direction direction = 4;
+  string promoting_signal = 5;
+  repeated NewsItem news_items = 6;
+}
+
+message AnalyzeSentimentResponse {
+  double polarity = 1;
+  double confidence = 2;
+  repeated string catalysts = 3;
+  string summary = 4;
+}
+
+message AdviseRequest {
+  int64 run_id = 1;
+  string as_of_date = 2;
+  repeated Candidate candidates = 3;
+  MacroContext macro = 4;
+  int32 min_picks = 5;
+  int32 max_picks = 6;
+  // When false the advisor runs prompt-only (no market-data tool calls);
+  // walk-forward evaluation must never let the agent fetch live data.
+  bool allow_tools = 7;
+}
+
+message Pick {
+  string symbol = 1;
+  int32 rank = 2;
+  string narrative_md = 3;
+  repeated string flags = 4;
+}
+
+message AdviseResponse {
+  repeated Pick picks = 1;
+  string market_note = 2;
+}
+
+message PostMortemRequest {
+  // When set, restrict the review to outcomes of this run; otherwise all
+  // resolved outcomes are in scope.
+  optional int64 run_id = 1;
+  string as_of_date = 2;
+}
+
+message Lesson {
+  string category = 1;
+  string finding = 2;
+  repeated string evidence = 3;
+  double confidence = 4;
+}
+
+message PostMortemResponse {
+  string report_md = 1;
+  repeated Lesson lessons = 2;
+}
+
+message AuditDataRequest {
+  // Empty means: audit a sidecar-chosen sample of the stored universe.
+  repeated string symbols = 1;
+  string from_date = 2;
+  string to_date = 3;
+}
+
+message AuditFinding {
+  string symbol = 1;
+  string kind = 2;
+  string detail = 3;
+  string severity = 4;
+}
+
+message AuditDataResponse {
+  repeated AuditFinding findings = 1;
+  string summary_md = 2;
+}
+
+message ResearchRequest {
+  oneof msg {
+    string user_text = 1;
+    bool interrupt = 2;
+  }
+  // Empty on the first message of a new conversation; carries the sidecar-
+  // assigned session id afterwards so the CLI can resume across reconnects.
+  string session_id = 3;
+}
+
+message ToolActivity {
+  string tool_name = 1;
+  string summary = 2;
+}
+
+message ResearchEvent {
+  oneof event {
+    string text_delta = 1;
+    ToolActivity tool = 2;
+    // Sent once per completed agent turn, carrying the session id.
+    string turn_complete = 3;
+    string error = 4;
+  }
+}
+
+service AgentService {
+  rpc Ping(PingRequest) returns (PingResponse);
+  rpc AnalyzeSentiment(AnalyzeSentimentRequest) returns (AnalyzeSentimentResponse);
+  rpc Advise(AdviseRequest) returns (AdviseResponse);
+  rpc RunPostMortem(PostMortemRequest) returns (PostMortemResponse);
+  rpc AuditData(AuditDataRequest) returns (AuditDataResponse);
+  rpc ResearchChat(stream ResearchRequest) returns (stream ResearchEvent);
+}

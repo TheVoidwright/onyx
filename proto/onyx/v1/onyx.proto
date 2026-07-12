@@ -110,6 +110,45 @@ message GetCandidatesResponse {
   repeated Candidate candidates = 1;
 }
 
+message OutcomeRecord {
+  int64 candidate_id = 1;
+  string symbol = 2;
+  string result = 3;
+  double max_favorable = 4;
+  double max_adverse = 5;
+  int32 days_held = 6;
+  string promoting_signal = 7;
+  int64 run_id = 8;
+  string run_as_of_date = 9;
+}
+
+message GetOutcomesRequest {
+  optional int64 run_id = 1;
+}
+
+message GetOutcomesResponse {
+  repeated OutcomeRecord outcomes = 1;
+}
+
+// One agent tool invocation, recorded by the sidecar's PostToolUse hook so
+// every piece of externally fetched evidence behind an LLM output is
+// auditable after the fact.
+message ProvenanceRecord {
+  int64 run_id = 1;
+  string stage = 2;
+  string tool_name = 3;
+  string args_json = 4;
+  string result_digest = 5;
+  string result_json = 6;
+  string created_at = 7;
+}
+
+message RecordProvenanceRequest {
+  repeated ProvenanceRecord records = 1;
+}
+
+message RecordProvenanceResponse {}
+
 message AnalyzeSymbolRequest {
   string symbol = 1;
   optional string as_of_date = 2;
@@ -129,4 +168,6 @@ service OnyxService {
   rpc GetReport(GetReportRequest) returns (Report);
   rpc GetCandidates(GetCandidatesRequest) returns (GetCandidatesResponse);
   rpc AnalyzeSymbol(AnalyzeSymbolRequest) returns (SymbolAnalysis);
+  rpc GetOutcomes(GetOutcomesRequest) returns (GetOutcomesResponse);
+  rpc RecordProvenance(RecordProvenanceRequest) returns (RecordProvenanceResponse);
 }
