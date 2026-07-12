@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "onyx/data/market_data_provider.h"
 #include "onyx/domain/date.h"
 #include "onyx/domain/enums.h"
 #include "onyx/domain/market.h"
@@ -49,5 +50,11 @@ std::string TimespanUnit(Timespan timespan);
 std::string AppendApiKey(std::string_view url, std::string_view api_key);
 std::string ExtractErrorMessage(std::string_view body);
 int64_t ParseIsoUtcToMillis(std::string_view iso);
+
+// Query string for the news endpoint (everything after "?"). Polygon
+// compares full timestamps, so a bare-date published_utc.lte would silently
+// drop the entire `range.end` day's news - the upper bound is pinned to that
+// day's last second.
+std::string BuildNewsQuery(const std::string& symbol, DateRange range);
 
 }  // namespace onyx::data::internal

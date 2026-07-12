@@ -37,7 +37,7 @@ class PolygonProvider : public MarketDataProvider {
   std::expected<std::vector<Split>, ProviderError> FetchSplitsSince(Date since) override;
 
   std::expected<std::vector<NewsItem>, ProviderError> FetchNews(const std::string& symbol,
-                                                                Date since) override;
+                                                                DateRange range) override;
 
  private:
   std::expected<std::string, ProviderError> Get(const std::string& url);

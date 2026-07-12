@@ -51,7 +51,7 @@ class MarketDataProvider {
   virtual std::expected<std::vector<Split>, ProviderError> FetchSplitsSince(Date since) = 0;
 
   virtual std::expected<std::vector<NewsItem>, ProviderError> FetchNews(const std::string& symbol,
-                                                                        Date since) = 0;
+                                                                        DateRange range) = 0;
 };
 
 }  // namespace onyx

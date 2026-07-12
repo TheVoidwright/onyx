@@ -174,9 +174,9 @@ std::expected<std::vector<Split>, ProviderError> PolygonProvider::FetchSplitsSin
 }
 
 std::expected<std::vector<NewsItem>, ProviderError> PolygonProvider::FetchNews(
-    const std::string& symbol, Date since) {
-  const std::string url = std::string(kBaseUrl) + "/v2/reference/news?ticker=" + symbol +
-                          "&published_utc.gte=" + ToIso(since) + "&limit=100&sort=published_utc";
+    const std::string& symbol, DateRange range) {
+  const std::string url =
+      std::string(kBaseUrl) + "/v2/reference/news?" + internal::BuildNewsQuery(symbol, range);
   auto body = Get(url);
   if (not body) {
     return std::unexpected(body.error());

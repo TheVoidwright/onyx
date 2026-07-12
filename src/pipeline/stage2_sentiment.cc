@@ -141,7 +141,7 @@ Stage2Result RunStage2(Store& store, MarketDataProvider& provider, LlmClient& ll
     const Candidate& candidate = *candidate_it->second;
 
     std::vector<NewsItem> news;
-    auto news_result = provider.FetchNews(symbol, since);
+    auto news_result = provider.FetchNews(symbol, DateRange{.start = since, .end = as_of});
     if (news_result.has_value()) {
       news = std::move(*news_result);
     } else {

@@ -157,6 +157,18 @@ TEST(TimespanMappingTest, MapsMultiplierAndUnitPerTimespan) {
   EXPECT_EQ(TimespanUnit(Timespan::kMinute5), "minute");
 }
 
+TEST(BuildNewsQueryTest, IncludesLowerAndUpperPublishedUtcBounds) {
+  const DateRange range{
+      .start = Date{std::chrono::year{2026}, std::chrono::month{5}, std::chrono::day{1}},
+      .end = Date{std::chrono::year{2026}, std::chrono::month{6}, std::chrono::day{1}}};
+
+  const std::string query = BuildNewsQuery("AAPL", range);
+
+  EXPECT_EQ(query,
+            "ticker=AAPL&published_utc.gte=2026-05-01&published_utc.lte=2026-06-01T23:59:59Z"
+            "&limit=100&sort=published_utc");
+}
+
 TEST(AppendApiKeyTest, AddsQuestionMarkWhenUrlHasNoQueryString) {
   EXPECT_EQ(AppendApiKey("https://api.polygon.io/v3/reference/splits", "KEY123"),
             "https://api.polygon.io/v3/reference/splits?apiKey=KEY123");

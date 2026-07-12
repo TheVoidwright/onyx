@@ -125,7 +125,7 @@ class FakeProvider : public MarketDataProvider {
   }
 
   std::expected<std::vector<NewsItem>, ProviderError> FetchNews(const std::string& /*symbol*/,
-                                                                Date /*since*/) override {
+                                                                DateRange /*range*/) override {
     return std::vector<NewsItem>{};
   }
 };

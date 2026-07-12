@@ -67,7 +67,8 @@ class FakeProvider : public MarketDataProvider {
   }
 
   std::expected<std::vector<NewsItem>, ProviderError> FetchNews(const std::string& symbol,
-                                                                Date /*since*/) override {
+                                                                DateRange range) override {
+    news_ranges_.push_back(range);
     const auto it = news_by_symbol_.find(symbol);
     if (it != news_by_symbol_.end()) {
       return it->second;
@@ -83,9 +84,12 @@ class FakeProvider : public MarketDataProvider {
     news_by_symbol_[symbol] = std::unexpected(error);
   }
 
+  const std::vector<DateRange>& news_ranges() const { return news_ranges_; }
+
  private:
   std::unordered_map<std::string, std::expected<std::vector<NewsItem>, ProviderError>>
       news_by_symbol_;
+  std::vector<DateRange> news_ranges_;
 };
 
 class Stage2Test : public ::testing::Test {
@@ -169,6 +173,18 @@ TEST_F(Stage2Test, HappyPathLongAligned) {
   const auto raw = nlohmann::json::parse(sentiments[0].raw_response);
   EXPECT_DOUBLE_EQ(raw.at("polarity").get<double>(), 0.6);
   EXPECT_EQ(raw.at("summary").get<std::string>(), "Strong quarter.");
+}
+
+TEST_F(Stage2Test, FetchNewsUpperBoundIsAsOf) {
+  InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
+  FakeProvider provider;
+  FakeLlmClient llm({Response(0.6, 0.8, {"earnings beat"}, "Strong quarter.")});
+
+  const Date as_of = MakeDate(2026, 6, 1);
+  RunStage2(*store_, provider, llm, run_id_, as_of, Stage2Config{}, template_path_);
+
+  ASSERT_EQ(provider.news_ranges().size(), 1U);
+  EXPECT_EQ(provider.news_ranges()[0].end, as_of);
 }
 
 TEST_F(Stage2Test, ShortAligned) {

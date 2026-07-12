@@ -123,6 +123,11 @@ std::string TimespanUnit(Timespan timespan) {
   return "day";
 }
 
+std::string BuildNewsQuery(const std::string& symbol, DateRange range) {
+  return "ticker=" + symbol + "&published_utc.gte=" + ToIso(range.start) +
+         "&published_utc.lte=" + ToIso(range.end) + "T23:59:59Z&limit=100&sort=published_utc";
+}
+
 std::string AppendApiKey(std::string_view url, std::string_view api_key) {
   const char separator = url.contains('?') ? '&' : '?';
   return std::string(url) + separator + "apiKey=" + std::string(api_key);
