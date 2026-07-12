@@ -9,17 +9,30 @@ waves fill them in.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from typing import Any
 
 import grpc
 
+from onyx_sidecar.agents.research import (
+    ResearchSession,
+    ResearchSessionEvent,
+    SdkResearchSession,
+    SessionError,
+    TextDelta,
+    ToolEvent,
+    TurnComplete,
+)
 from onyx_sidecar.agents.runner import AgentRunner
 from onyx_sidecar.pb.onyx.v1 import agent_pb2, agent_pb2_grpc, onyx_pb2
 from onyx_sidecar.provenance import ProvenanceRecorder, provenance_context
 from onyx_sidecar.schemas import ADVISE_SCHEMA, SENTIMENT_SCHEMA, SchemaError
+
+ResearchSessionFactory = Callable[[], ResearchSession]
 
 _logger = logging.getLogger(__name__)
 
@@ -39,11 +52,15 @@ class AgentServicer(agent_pb2_grpc.AgentServiceServicer):
         version: str,
         model: str,
         recorder: ProvenanceRecorder,
+        research_session_factory: ResearchSessionFactory | None = None,
     ) -> None:
         self._runner = runner
         self._version = version
         self._model = model
         self._recorder = recorder
+        self._research_session_factory: ResearchSessionFactory = (
+            research_session_factory or (lambda: SdkResearchSession(runner=runner))
+        )
 
     async def Ping(
         self,
@@ -133,15 +150,66 @@ class AgentServicer(agent_pb2_grpc.AgentServiceServicer):
         request_iterator: AsyncIterator[agent_pb2.ResearchRequest],
         context: grpc.aio.ServicerContext,
     ) -> AsyncIterator[agent_pb2.ResearchEvent]:
-        await _unimplemented(context, "ResearchChat")
-        return
-        yield  # pragma: no cover - marks this an async generator
+        session = self._research_session_factory()
+        turns: asyncio.Queue[str | None] = asyncio.Queue()
+        started = False
+
+        async def _pump_requests() -> None:
+            nonlocal started
+            async for request in request_iterator:
+                kind = request.WhichOneof("msg")
+                if kind == "user_text":
+                    if not started:
+                        await session.start(request.session_id or None)
+                        started = True
+                    await turns.put(request.user_text)
+                elif kind == "interrupt" and started:
+                    await session.interrupt()
+            await turns.put(None)
+
+        with provenance_context(0, "research"):
+            pump = asyncio.create_task(_pump_requests())
+            try:
+                while True:
+                    text = await turns.get()
+                    if text is None:
+                        break
+                    try:
+                        async for event in session.send(text):
+                            yield _to_research_event(event)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - surface as an event
+                        _logger.warning("research turn failed", exc_info=True)
+                        yield agent_pb2.ResearchEvent(error=str(exc))
+                        break
+                    finally:
+                        await self._flush_provenance()
+            finally:
+                pump.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await pump
+                await session.close()
 
     async def _flush_provenance(self) -> None:
         try:
             await self._recorder.flush()
         except Exception:
             _logger.warning("provenance flush failed", exc_info=True)
+
+
+def _to_research_event(event: ResearchSessionEvent) -> agent_pb2.ResearchEvent:
+    match event:
+        case TextDelta(text=text):
+            return agent_pb2.ResearchEvent(text_delta=text)
+        case ToolEvent(tool_name=tool_name, summary=summary):
+            return agent_pb2.ResearchEvent(
+                tool=agent_pb2.ToolActivity(tool_name=tool_name, summary=summary)
+            )
+        case TurnComplete(session_id=session_id):
+            return agent_pb2.ResearchEvent(turn_complete=session_id)
+        case SessionError(message=message):
+            return agent_pb2.ResearchEvent(error=message)
 
 
 async def _unimplemented(context: grpc.aio.ServicerContext, name: str) -> None:
