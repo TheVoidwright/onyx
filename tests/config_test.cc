@@ -188,6 +188,223 @@ client = "claude_cli"
   EXPECT_NE(config.error().find("agreement_bonus_cap"), std::string::npos);
 }
 
+TEST_F(ConfigTest, LevelsStopMustExceedEntryZoneYieldsError) {
+  Write(R"toml(
+[provider]
+name = "polygon"
+[universe]
+top_n = 1000
+min_price = 5.0
+min_avg_dollar_volume = 10000000.0
+min_history_bars = 250
+[screen]
+promote_top_n = 150
+[weights]
+sma_cross_20_50 = 0.15
+sma_cross_50_200 = 0.15
+rsi_reversal = 0.15
+macd_cross = 0.10
+volume_anomaly = 0.20
+sr_breakout = 0.25
+sr_bounce = 0.20
+agreement_bonus_per_signal = 0.10
+agreement_bonus_cap = 0.30
+[macro]
+counter_trend_penalty = 0.5
+sector_tailwind_bonus = 0.10
+[levels]
+stop_atr_mult = 0.2
+entry_zone_atr_mult = 0.25
+fallback_rr = 2.0
+[llm]
+client = "claude_cli"
+)toml");
+  auto config = LoadConfig(path_);
+  ASSERT_FALSE(config.has_value());
+  EXPECT_NE(config.error().find("levels.stop_atr_mult"), std::string::npos);
+  EXPECT_NE(config.error().find("levels.entry_zone_atr_mult"), std::string::npos);
+}
+
+TEST_F(ConfigTest, LevelsFallbackRrMustBePositiveYieldsError) {
+  Write(R"toml(
+[provider]
+name = "polygon"
+[universe]
+top_n = 1000
+min_price = 5.0
+min_avg_dollar_volume = 10000000.0
+min_history_bars = 250
+[screen]
+promote_top_n = 150
+[weights]
+sma_cross_20_50 = 0.15
+sma_cross_50_200 = 0.15
+rsi_reversal = 0.15
+macd_cross = 0.10
+volume_anomaly = 0.20
+sr_breakout = 0.25
+sr_bounce = 0.20
+agreement_bonus_per_signal = 0.10
+agreement_bonus_cap = 0.30
+[macro]
+counter_trend_penalty = 0.5
+sector_tailwind_bonus = 0.10
+[levels]
+stop_atr_mult = 1.5
+entry_zone_atr_mult = 0.25
+fallback_rr = 0.0
+[llm]
+client = "claude_cli"
+)toml");
+  auto config = LoadConfig(path_);
+  ASSERT_FALSE(config.has_value());
+  EXPECT_NE(config.error().find("levels.fallback_rr"), std::string::npos);
+}
+
+TEST_F(ConfigTest, NegativeWeightYieldsError) {
+  Write(R"toml(
+[provider]
+name = "polygon"
+[universe]
+top_n = 1000
+min_price = 5.0
+min_avg_dollar_volume = 10000000.0
+min_history_bars = 250
+[screen]
+promote_top_n = 150
+[weights]
+sma_cross_20_50 = 0.15
+sma_cross_50_200 = 0.15
+rsi_reversal = 0.15
+macd_cross = 0.10
+volume_anomaly = 0.20
+sr_breakout = -0.25
+sr_bounce = 0.20
+agreement_bonus_per_signal = 0.10
+agreement_bonus_cap = 0.30
+[macro]
+counter_trend_penalty = 0.5
+sector_tailwind_bonus = 0.10
+[levels]
+stop_atr_mult = 1.5
+entry_zone_atr_mult = 0.25
+fallback_rr = 2.0
+[llm]
+client = "claude_cli"
+)toml");
+  auto config = LoadConfig(path_);
+  ASSERT_FALSE(config.has_value());
+  EXPECT_NE(config.error().find("weights.sr_breakout"), std::string::npos);
+}
+
+TEST_F(ConfigTest, UniverseTopNMustBePositiveYieldsError) {
+  Write(R"toml(
+[provider]
+name = "polygon"
+[universe]
+top_n = 0
+min_price = 5.0
+min_avg_dollar_volume = 10000000.0
+min_history_bars = 250
+[screen]
+promote_top_n = 150
+[weights]
+sma_cross_20_50 = 0.15
+sma_cross_50_200 = 0.15
+rsi_reversal = 0.15
+macd_cross = 0.10
+volume_anomaly = 0.20
+sr_breakout = 0.25
+sr_bounce = 0.20
+agreement_bonus_per_signal = 0.10
+agreement_bonus_cap = 0.30
+[macro]
+counter_trend_penalty = 0.5
+sector_tailwind_bonus = 0.10
+[levels]
+stop_atr_mult = 1.5
+entry_zone_atr_mult = 0.25
+fallback_rr = 2.0
+[llm]
+client = "claude_cli"
+)toml");
+  auto config = LoadConfig(path_);
+  ASSERT_FALSE(config.has_value());
+  EXPECT_NE(config.error().find("universe.top_n"), std::string::npos);
+}
+
+TEST_F(ConfigTest, ScreenPromoteTopNMustBePositiveYieldsError) {
+  Write(R"toml(
+[provider]
+name = "polygon"
+[universe]
+top_n = 1000
+min_price = 5.0
+min_avg_dollar_volume = 10000000.0
+min_history_bars = 250
+[screen]
+promote_top_n = 0
+[weights]
+sma_cross_20_50 = 0.15
+sma_cross_50_200 = 0.15
+rsi_reversal = 0.15
+macd_cross = 0.10
+volume_anomaly = 0.20
+sr_breakout = 0.25
+sr_bounce = 0.20
+agreement_bonus_per_signal = 0.10
+agreement_bonus_cap = 0.30
+[macro]
+counter_trend_penalty = 0.5
+sector_tailwind_bonus = 0.10
+[levels]
+stop_atr_mult = 1.5
+entry_zone_atr_mult = 0.25
+fallback_rr = 2.0
+[llm]
+client = "claude_cli"
+)toml");
+  auto config = LoadConfig(path_);
+  ASSERT_FALSE(config.has_value());
+  EXPECT_NE(config.error().find("screen.promote_top_n"), std::string::npos);
+}
+
+TEST_F(ConfigTest, MacroCounterTrendPenaltyOutOfRangeYieldsError) {
+  Write(R"toml(
+[provider]
+name = "polygon"
+[universe]
+top_n = 1000
+min_price = 5.0
+min_avg_dollar_volume = 10000000.0
+min_history_bars = 250
+[screen]
+promote_top_n = 150
+[weights]
+sma_cross_20_50 = 0.15
+sma_cross_50_200 = 0.15
+rsi_reversal = 0.15
+macd_cross = 0.10
+volume_anomaly = 0.20
+sr_breakout = 0.25
+sr_bounce = 0.20
+agreement_bonus_per_signal = 0.10
+agreement_bonus_cap = 0.30
+[macro]
+counter_trend_penalty = 1.5
+sector_tailwind_bonus = 0.10
+[levels]
+stop_atr_mult = 1.5
+entry_zone_atr_mult = 0.25
+fallback_rr = 2.0
+[llm]
+client = "claude_cli"
+)toml");
+  auto config = LoadConfig(path_);
+  ASSERT_FALSE(config.has_value());
+  EXPECT_NE(config.error().find("macro.counter_trend_penalty"), std::string::npos);
+}
+
 TEST_F(ConfigTest, HashIsStableAndFieldSensitive) {
   Write(kValidToml);
   auto a = LoadConfig(path_);

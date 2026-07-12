@@ -1,5 +1,6 @@
 #include "onyx/core/config.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -204,6 +205,100 @@ std::expected<LlmConfig, std::string> ParseLlm(const toml::table& root) {
   return LlmConfig{.client = *client};
 }
 
+template <typename T>
+std::expected<void, std::string> CheckPositive(std::string_view key, T value) {
+  if (value > 0) {
+    return {};
+  }
+  return std::unexpected(fmt::format("{} ({}) must be positive", key, value));
+}
+
+template <typename T>
+std::expected<void, std::string> CheckNonNegative(std::string_view key, T value) {
+  if (value >= 0) {
+    return {};
+  }
+  return std::unexpected(fmt::format("{} ({}) must be non-negative", key, value));
+}
+
+std::expected<void, std::string> ValidateLevels(const LevelsConfig& levels) {
+  if (auto check = CheckPositive("levels.stop_atr_mult", levels.stop_atr_mult); not check) {
+    return check;
+  }
+  if (auto check = CheckNonNegative("levels.entry_zone_atr_mult", levels.entry_zone_atr_mult);
+      not check) {
+    return check;
+  }
+  if (levels.stop_atr_mult <= levels.entry_zone_atr_mult) {
+    return std::unexpected(
+        fmt::format("levels.stop_atr_mult ({}) must exceed levels.entry_zone_atr_mult ({})",
+                    levels.stop_atr_mult, levels.entry_zone_atr_mult));
+  }
+  return CheckPositive("levels.fallback_rr", levels.fallback_rr);
+}
+
+std::expected<void, std::string> ValidateWeights(const WeightsConfig& weights) {
+  const std::array<std::pair<std::string_view, double>, 9> fields{{
+      {"weights.sma_cross_20_50", weights.sma_cross_20_50},
+      {"weights.sma_cross_50_200", weights.sma_cross_50_200},
+      {"weights.rsi_reversal", weights.rsi_reversal},
+      {"weights.macd_cross", weights.macd_cross},
+      {"weights.volume_anomaly", weights.volume_anomaly},
+      {"weights.sr_breakout", weights.sr_breakout},
+      {"weights.sr_bounce", weights.sr_bounce},
+      {"weights.agreement_bonus_per_signal", weights.agreement_bonus_per_signal},
+      {"weights.agreement_bonus_cap", weights.agreement_bonus_cap},
+  }};
+  for (const auto& [key, value] : fields) {
+    if (auto check = CheckNonNegative(key, value); not check) {
+      return check;
+    }
+  }
+  return {};
+}
+
+std::expected<void, std::string> ValidateUniverse(const data::UniverseConfig& universe) {
+  if (auto check = CheckPositive("universe.top_n", universe.top_n); not check) {
+    return check;
+  }
+  if (auto check = CheckPositive("universe.min_price", universe.min_price); not check) {
+    return check;
+  }
+  if (auto check = CheckPositive("universe.min_avg_dollar_volume", universe.min_avg_dollar_volume);
+      not check) {
+    return check;
+  }
+  return CheckPositive("universe.min_history_bars", universe.min_history_bars);
+}
+
+std::expected<void, std::string> ValidateScreen(const ScreenConfig& screen) {
+  return CheckPositive("screen.promote_top_n", screen.promote_top_n);
+}
+
+std::expected<void, std::string> ValidateMacro(const MacroConfig& macro) {
+  if (macro.counter_trend_penalty < 0.0 or macro.counter_trend_penalty > 1.0) {
+    return std::unexpected(fmt::format("macro.counter_trend_penalty ({}) must be within [0, 1]",
+                                       macro.counter_trend_penalty));
+  }
+  return CheckNonNegative("macro.sector_tailwind_bonus", macro.sector_tailwind_bonus);
+}
+
+std::expected<void, std::string> ValidateConfig(const Config& config) {
+  if (auto check = ValidateLevels(config.levels); not check) {
+    return check;
+  }
+  if (auto check = ValidateWeights(config.weights); not check) {
+    return check;
+  }
+  if (auto check = ValidateUniverse(config.universe); not check) {
+    return check;
+  }
+  if (auto check = ValidateScreen(config.screen); not check) {
+    return check;
+  }
+  return ValidateMacro(config.macro);
+}
+
 std::uint64_t Fnv1a64(std::string_view data) {
   std::uint64_t hash = 0xcbf29ce484222325ULL;
   for (const unsigned char byte : data) {
@@ -267,6 +362,11 @@ std::expected<Config, std::string> LoadConfig(const std::filesystem::path& toml_
     return std::unexpected(llm.error());
   }
   config.llm = *std::move(llm);
+
+  auto validation = ValidateConfig(config);
+  if (not validation) {
+    return std::unexpected(validation.error());
+  }
 
   return config;
 }
