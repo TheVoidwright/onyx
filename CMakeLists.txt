@@ -221,6 +221,9 @@ add_library(
   src/pipeline/fetch.cc
   src/pipeline/stage1_screen.cc
   src/pipeline/analyze_symbol.cc
+  src/llm/json_validation.cc
+  src/llm/claude_cli_client.cc
+  src/pipeline/stage2_sentiment.cc
 )
 target_include_directories(onyx_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
 # Internal headers (e.g. src/data/provider/polygon_parsing.h) are not part of
@@ -276,11 +279,15 @@ add_executable(
   tests/fetch_test.cc
   tests/stage1_test.cc
   tests/analyze_test.cc
+  tests/llm_validation_test.cc
+  tests/claude_cli_client_test.cc
+  tests/stage2_test.cc
 )
 target_link_libraries(onyx_tests PRIVATE onyx_core GTest::gtest_main)
 target_include_directories(onyx_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(
   onyx_tests PRIVATE ONYX_TEST_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures"
+                     ONYX_PROMPTS_DIR="${CMAKE_SOURCE_DIR}/prompts"
 )
 target_compile_features(onyx_tests PRIVATE cxx_std_23)
 
