@@ -1,6 +1,8 @@
 #include "onyx/data/polygon_provider.h"
 
 #include <cstdlib>
+#include <optional>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -10,15 +12,29 @@ namespace {
 class ScopedEnvVar {
  public:
   ScopedEnvVar(const char* name, const char* value) : name_(name) {
-    setenv(name_, value, /*overwrite=*/1);
+    if (const char* previous = std::getenv(name_)) {
+      previous_ = previous;
+    }
+    if (value != nullptr) {
+      setenv(name_, value, /*overwrite=*/1);
+    } else {
+      unsetenv(name_);
+    }
   }
-  ~ScopedEnvVar() { unsetenv(name_); }
+  ~ScopedEnvVar() {
+    if (previous_.has_value()) {
+      setenv(name_, previous_->c_str(), /*overwrite=*/1);
+    } else {
+      unsetenv(name_);
+    }
+  }
 
   ScopedEnvVar(const ScopedEnvVar&) = delete;
   ScopedEnvVar& operator=(const ScopedEnvVar&) = delete;
 
  private:
   const char* name_;
+  std::optional<std::string> previous_;
 };
 
 TEST(PolygonProviderTest, CapabilitiesReflectFreeTierAndConfiguredRpm) {
@@ -33,9 +49,7 @@ TEST(PolygonProviderTest, CapabilitiesReflectFreeTierAndConfiguredRpm) {
 }
 
 TEST(PolygonProviderFromEnvTest, FailsWhenPolygonApiKeyIsUnset) {
-  // This test environment never sets POLYGON_API_KEY (offline-only per the
-  // project's testing policy); FromEnv must report the missing key rather
-  // than constructing a provider with an empty key.
+  ScopedEnvVar key("POLYGON_API_KEY", nullptr);
   ASSERT_EQ(std::getenv("POLYGON_API_KEY"), nullptr);
 
   const auto provider = PolygonProvider::FromEnv();
