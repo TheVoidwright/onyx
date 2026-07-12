@@ -1,6 +1,7 @@
 #include "onyx/data/store.h"
 
 #include <algorithm>
+#include <array>
 #include <unordered_map>
 #include <utility>
 
@@ -16,8 +17,8 @@ struct Migration {
   const char* sql;
 };
 
-constexpr Migration kMigrations[] = {
-    {1, R"sql(
+constexpr std::array<Migration, 3> kMigrations = {{
+    {.version = 1, .sql = R"sql(
       CREATE TABLE IF NOT EXISTS symbols (
         symbol TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -151,8 +152,8 @@ constexpr Migration kMigrations[] = {
     // idx_bars_daily_symbol_date duplicated the bars_daily PRIMARY KEY index
     // (symbol, date); drop it rather than editing migration 1, which has
     // already run on dev databases.
-    {2, "DROP INDEX IF EXISTS idx_bars_daily_symbol_date;"},
-    {3, R"sql(
+    {.version = 2, .sql = "DROP INDEX IF EXISTS idx_bars_daily_symbol_date;"},
+    {.version = 3, .sql = R"sql(
       CREATE TABLE IF NOT EXISTS agent_provenance (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         run_id INTEGER REFERENCES runs (run_id),
@@ -165,7 +166,7 @@ constexpr Migration kMigrations[] = {
       );
       CREATE INDEX IF NOT EXISTS idx_agent_provenance_run ON agent_provenance (run_id);
     )sql"},
-};
+}};
 
 void ApplyMigrations(SQLite::Database& db) {
   db.exec(

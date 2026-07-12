@@ -1,6 +1,7 @@
 #include "onyx/pipeline/outcome_eval.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <utility>
 
@@ -16,6 +17,65 @@ double FavorableExcursion(bool is_long, double fill, double max_high, double min
 double AdverseExcursion(bool is_long, double fill, double max_high, double min_low) {
   const double raw = is_long ? (fill - min_low) : (max_high - fill);
   return std::max(0.0, raw / fill);
+}
+
+struct FillSearchResult {
+  int fill_index = -1;
+  bool invalidated_before_fill = false;
+};
+
+// Scans the first `min(window, forward_bars.size())` bars for the first one
+// whose range intersects the entry zone. A non-filling bar that closes beyond
+// the stop invalidates the setup before it ever triggers.
+FillSearchResult FindFill(std::span<const DailyBar> forward_bars, bool is_long, double entry_low,
+                          double entry_high, double stop, int window) {
+  const int n = static_cast<int>(forward_bars.size());
+  const int fill_search_end = std::min(window, n);
+  for (int i = 0; i < fill_search_end; ++i) {
+    const DailyBar& bar = forward_bars[i];
+    if (bar.low <= entry_high and bar.high >= entry_low) {
+      return {.fill_index = i, .invalidated_before_fill = false};
+    }
+    if ((is_long and bar.close < stop) or (not is_long and bar.close > stop)) {
+      return {.fill_index = -1, .invalidated_before_fill = true};
+    }
+  }
+  return {};
+}
+
+struct Resolution {
+  OutcomeStatus status = OutcomeStatus::kExpired;
+  int index = -1;
+};
+
+// Scans bars from fill through scan_end for a stop or target touch, updating
+// the running high/low envelope as it goes. Conservative ordering: a bar
+// whose range spans both stop and target is scored as a loss, so the stop is
+// checked before the target.
+Resolution ScanForResolution(std::span<const DailyBar> forward_bars, bool is_long, double stop,
+                             bool has_target, double target1, int fill_index, int scan_end,
+                             double& max_high, double& min_low) {
+  for (int j = fill_index; j <= scan_end; ++j) {
+    const DailyBar& bar = forward_bars[j];
+    max_high = std::max(max_high, bar.high);
+    min_low = std::min(min_low, bar.low);
+    if (is_long) {
+      if (bar.low <= stop) {
+        return {.status = OutcomeStatus::kStopped, .index = j};
+      }
+      if (has_target and bar.high >= target1) {
+        return {.status = OutcomeStatus::kTargetHit, .index = j};
+      }
+    } else {
+      if (bar.high >= stop) {
+        return {.status = OutcomeStatus::kStopped, .index = j};
+      }
+      if (has_target and bar.low <= target1) {
+        return {.status = OutcomeStatus::kTargetHit, .index = j};
+      }
+    }
+  }
+  return {};
 }
 
 }  // namespace
@@ -61,25 +121,16 @@ OutcomeEval EvaluateOutcome(const Candidate& candidate, std::span<const DailyBar
   const int window = candidate.levels.hold_days_max;
   const int n = static_cast<int>(forward_bars.size());
 
-  // Fill search: the first bar within the W-bar window whose range intersects
-  // the entry zone. A non-filling bar that closes beyond the stop invalidates
-  // the setup before it ever triggers.
-  int fill_index = -1;
-  const int fill_search_end = std::min(window, n);
-  for (int i = 0; i < fill_search_end; ++i) {
-    const DailyBar& bar = forward_bars[i];
-    if (bar.low <= entry_high and bar.high >= entry_low) {
-      fill_index = i;
-      break;
-    }
-    if ((is_long and bar.close < stop) or (not is_long and bar.close > stop)) {
-      return {.status = OutcomeStatus::kInvalidated,
-              .max_favorable = 0.0,
-              .max_adverse = 0.0,
-              .days_held = 0,
-              .sessions_remaining = 0};
-    }
+  const FillSearchResult fill_search =
+      FindFill(forward_bars, is_long, entry_low, entry_high, stop, window);
+  if (fill_search.invalidated_before_fill) {
+    return {.status = OutcomeStatus::kInvalidated,
+            .max_favorable = 0.0,
+            .max_adverse = 0.0,
+            .days_held = 0,
+            .sessions_remaining = 0};
   }
+  const int fill_index = fill_search.fill_index;
 
   if (fill_index < 0) {
     // Full window seen without a trigger: the setup never fired. Fewer than W
@@ -107,48 +158,17 @@ OutcomeEval EvaluateOutcome(const Candidate& candidate, std::span<const DailyBar
 
   double max_high = -std::numeric_limits<double>::infinity();
   double min_low = std::numeric_limits<double>::infinity();
-  int resolution_index = -1;
-  OutcomeStatus resolution = OutcomeStatus::kExpired;
-
-  for (int j = fill_index; j <= scan_end; ++j) {
-    const DailyBar& bar = forward_bars[j];
-    max_high = std::max(max_high, bar.high);
-    min_low = std::min(min_low, bar.low);
-    // Conservative ordering: a bar whose range spans both stop and target is
-    // scored as a loss, so the stop is checked before the target.
-    if (is_long) {
-      if (bar.low <= stop) {
-        resolution = OutcomeStatus::kStopped;
-        resolution_index = j;
-        break;
-      }
-      if (has_target and bar.high >= target1) {
-        resolution = OutcomeStatus::kTargetHit;
-        resolution_index = j;
-        break;
-      }
-    } else {
-      if (bar.high >= stop) {
-        resolution = OutcomeStatus::kStopped;
-        resolution_index = j;
-        break;
-      }
-      if (has_target and bar.low <= target1) {
-        resolution = OutcomeStatus::kTargetHit;
-        resolution_index = j;
-        break;
-      }
-    }
-  }
+  const Resolution resolution = ScanForResolution(forward_bars, is_long, stop, has_target, target1,
+                                                  fill_index, scan_end, max_high, min_low);
 
   const double mfe = FavorableExcursion(is_long, fill, max_high, min_low);
   const double mae = AdverseExcursion(is_long, fill, max_high, min_low);
 
-  if (resolution_index >= 0) {
-    return {.status = resolution,
+  if (resolution.index >= 0) {
+    return {.status = resolution.status,
             .max_favorable = mfe,
             .max_adverse = mae,
-            .days_held = resolution_index - fill_index + 1,
+            .days_held = resolution.index - fill_index + 1,
             .sessions_remaining = 0};
   }
 
@@ -209,7 +229,7 @@ OutcomeStats ComputeOutcomeStats(std::span<const Outcome> rows) {
 
   double sum_favorable = 0.0;
   double sum_adverse = 0.0;
-  long long sum_days = 0;
+  int64_t sum_days = 0;
 
   for (const Outcome& row : rows) {
     SignalBreakdown& breakdown = stats.by_signal[row.promoting_signal];

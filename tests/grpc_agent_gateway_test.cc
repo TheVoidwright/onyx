@@ -22,14 +22,14 @@ class FakeAgentService final : public onyx::v1::AgentService::Service {
  public:
   double sentiment_polarity = 0.5;
 
-  grpc::Status Ping(grpc::ServerContext*, const onyx::v1::PingRequest*,
+  grpc::Status Ping(grpc::ServerContext* /*context*/, const onyx::v1::PingRequest* /*request*/,
                     onyx::v1::PingResponse* response) override {
     response->set_version("test");
     response->set_model("fake");
     return grpc::Status::OK;
   }
 
-  grpc::Status AnalyzeSentiment(grpc::ServerContext*,
+  grpc::Status AnalyzeSentiment(grpc::ServerContext* /*context*/,
                                 const onyx::v1::AnalyzeSentimentRequest* request,
                                 onyx::v1::AnalyzeSentimentResponse* response) override {
     last_sentiment_request = *request;
@@ -41,7 +41,7 @@ class FakeAgentService final : public onyx::v1::AgentService::Service {
     return grpc::Status::OK;
   }
 
-  grpc::Status Advise(grpc::ServerContext*, const onyx::v1::AdviseRequest* request,
+  grpc::Status Advise(grpc::ServerContext* /*context*/, const onyx::v1::AdviseRequest* request,
                       onyx::v1::AdviseResponse* response) override {
     last_advise_request = *request;
     onyx::v1::Pick* pick = response->add_picks();
@@ -55,7 +55,8 @@ class FakeAgentService final : public onyx::v1::AgentService::Service {
 
   double lesson_confidence = 0.6;
 
-  grpc::Status RunPostMortem(grpc::ServerContext*, const onyx::v1::PostMortemRequest* request,
+  grpc::Status RunPostMortem(grpc::ServerContext* /*context*/,
+                             const onyx::v1::PostMortemRequest* request,
                              onyx::v1::PostMortemResponse* response) override {
     last_postmortem_request = *request;
     response->set_report_md("# Post-Mortem\n\nReviewed outcomes.");
@@ -69,7 +70,8 @@ class FakeAgentService final : public onyx::v1::AgentService::Service {
 
   std::string finding_severity = "warning";
 
-  grpc::Status AuditData(grpc::ServerContext*, const onyx::v1::AuditDataRequest* request,
+  grpc::Status AuditData(grpc::ServerContext* /*context*/,
+                         const onyx::v1::AuditDataRequest* request,
                          onyx::v1::AuditDataResponse* response) override {
     last_audit_request = *request;
     response->set_summary_md("# Data Audit\n\nChecked AAPL.");

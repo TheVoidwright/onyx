@@ -104,6 +104,7 @@ TEST(EvaluateOutcomeTest, FillBarBreachesStopIntrabar) {
 TEST(EvaluateOutcomeTest, UnfilledFullWindowIsInvalidated) {
   const Candidate candidate = LongCandidate();  // W = 5
   std::vector<DailyBar> bars;
+  bars.reserve(5);
   for (int i = 0; i < 5; ++i) {
     bars.push_back(MakeBar(104, 106, 103, 105));  // never touches entry, close above stop
   }

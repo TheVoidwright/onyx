@@ -23,6 +23,8 @@ CheckOptions:
     value: CamelCase
   - key: readability-identifier-naming.MethodCase
     value: CamelCase
+  - key: readability-identifier-naming.MethodIgnoredRegexp
+    value: '^[a-z][a-z0-9_]*$'
   - key: readability-identifier-naming.MemberCase
     value: lower_case
   - key: readability-identifier-naming.PrivateMemberSuffix

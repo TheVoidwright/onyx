@@ -32,7 +32,7 @@ class MarketDataProvider {
  public:
   virtual ~MarketDataProvider() = default;
 
-  virtual Capabilities capabilities() const = 0;
+  [[nodiscard]] virtual Capabilities capabilities() const = 0;
 
   virtual std::expected<std::vector<DailyBar>, ProviderError> FetchBulkDaily(Date d) = 0;
 

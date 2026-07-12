@@ -130,11 +130,11 @@ std::expected<pipeline::SentimentResultData, std::string> GrpcAgentGateway::Anal
     return std::unexpected(RpcError("AnalyzeSentiment", status));
   }
 
-  if (not(response.polarity() >= -1.0 and response.polarity() <= 1.0)) {
+  if (response.polarity() < -1.0 or response.polarity() > 1.0) {
     return std::unexpected(
         fmt::format("sentiment polarity {} out of range [-1, 1]", response.polarity()));
   }
-  if (not(response.confidence() >= 0.0 and response.confidence() <= 1.0)) {
+  if (response.confidence() < 0.0 or response.confidence() > 1.0) {
     return std::unexpected(
         fmt::format("sentiment confidence {} out of range [0, 1]", response.confidence()));
   }
@@ -200,7 +200,7 @@ std::expected<pipeline::PostMortemResultData, std::string> GrpcAgentGateway::Run
   pipeline::PostMortemResultData result;
   result.report_md = response.report_md();
   for (const onyx::v1::Lesson& lesson : response.lessons()) {
-    if (not(lesson.confidence() >= 0.0 and lesson.confidence() <= 1.0)) {
+    if (lesson.confidence() < 0.0 or lesson.confidence() > 1.0) {
       return std::unexpected(
           fmt::format("lesson confidence {} out of range [0, 1]", lesson.confidence()));
     }

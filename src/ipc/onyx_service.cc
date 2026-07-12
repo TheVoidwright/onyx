@@ -65,7 +65,7 @@ std::unordered_map<std::string, const Advisory*> IndexAdvisoryBySymbol(
 grpc::Status OnyxServiceImpl::ListRuns(grpc::ServerContext* /*context*/,
                                        const onyx::v1::ListRunsRequest* request,
                                        onyx::v1::ListRunsResponse* response) {
-  const std::lock_guard<std::mutex> lock(store_mutex_);
+  const std::scoped_lock lock(store_mutex_);
   // proto3 leaves an unset limit at 0, which would otherwise mean "no
   // rows" once forwarded to Store::ListRuns' SQL LIMIT clause.
   const int limit = request->limit() > 0 ? request->limit() : std::numeric_limits<int>::max();
@@ -78,7 +78,7 @@ grpc::Status OnyxServiceImpl::ListRuns(grpc::ServerContext* /*context*/,
 grpc::Status OnyxServiceImpl::GetCandidates(grpc::ServerContext* /*context*/,
                                             const onyx::v1::GetCandidatesRequest* request,
                                             onyx::v1::GetCandidatesResponse* response) {
-  const std::lock_guard<std::mutex> lock(store_mutex_);
+  const std::scoped_lock lock(store_mutex_);
   const std::vector<SentimentRecord> sentiment = store_.GetSentiment(request->run_id());
   const std::vector<Advisory> advisories = store_.GetAdvisories(request->run_id());
   const auto sentiment_by_symbol = IndexSentimentBySymbol(sentiment);
@@ -96,7 +96,7 @@ grpc::Status OnyxServiceImpl::GetCandidates(grpc::ServerContext* /*context*/,
 grpc::Status OnyxServiceImpl::GetReport(grpc::ServerContext* /*context*/,
                                         const onyx::v1::GetReportRequest* request,
                                         onyx::v1::Report* response) {
-  const std::lock_guard<std::mutex> lock(store_mutex_);
+  const std::scoped_lock lock(store_mutex_);
   int64_t run_id = 0;
   if (request->has_run_id()) {
     run_id = request->run_id();
@@ -137,7 +137,7 @@ grpc::Status OnyxServiceImpl::GetReport(grpc::ServerContext* /*context*/,
 grpc::Status OnyxServiceImpl::AnalyzeSymbol(grpc::ServerContext* /*context*/,
                                             const onyx::v1::AnalyzeSymbolRequest* request,
                                             onyx::v1::SymbolAnalysis* response) {
-  const std::lock_guard<std::mutex> lock(store_mutex_);
+  const std::scoped_lock lock(store_mutex_);
   Date as_of;
   if (request->has_as_of_date()) {
     std::expected<Date, std::string> parsed = DateFromIso(request->as_of_date());
@@ -219,7 +219,7 @@ void OnyxServiceImpl::FillSymbolAnalysis(const nlohmann::json& analysis,
 grpc::Status OnyxServiceImpl::GetOutcomes(grpc::ServerContext* /*context*/,
                                           const onyx::v1::GetOutcomesRequest* request,
                                           onyx::v1::GetOutcomesResponse* response) {
-  const std::lock_guard<std::mutex> lock(store_mutex_);
+  const std::scoped_lock lock(store_mutex_);
   const std::optional<int64_t> run_id =
       request->has_run_id() ? std::optional<int64_t>(request->run_id()) : std::nullopt;
   for (const Outcome& outcome : store_.ListOutcomes(run_id)) {
@@ -231,7 +231,7 @@ grpc::Status OnyxServiceImpl::GetOutcomes(grpc::ServerContext* /*context*/,
 grpc::Status OnyxServiceImpl::RecordProvenance(grpc::ServerContext* /*context*/,
                                                const onyx::v1::RecordProvenanceRequest* request,
                                                onyx::v1::RecordProvenanceResponse* /*response*/) {
-  const std::lock_guard<std::mutex> lock(store_mutex_);
+  const std::scoped_lock lock(store_mutex_);
   std::vector<ProvenanceRow> rows;
   rows.reserve(static_cast<std::size_t>(request->records_size()));
   for (const onyx::v1::ProvenanceRecord& record : request->records()) {

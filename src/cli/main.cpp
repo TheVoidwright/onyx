@@ -333,7 +333,7 @@ int RunServeCommand(const std::string& db_path, const std::string& config_path,
 }
 
 double Percent(double numerator, int denominator) {
-  return denominator == 0 ? 0.0 : 100.0 * static_cast<double>(numerator) / denominator;
+  return denominator == 0 ? 0.0 : 100.0 * numerator / denominator;
 }
 
 int RunTrackCommand(const std::string& db_path, const std::string& as_of_str) {
@@ -645,7 +645,9 @@ int main(int argc, char** argv) {
 
     auto* audit_cmd =
         app.add_subcommand("audit-data", "Cross-check stored bars against Massive market data");
-    std::string audit_from, audit_to, audit_symbols_str;
+    std::string audit_from;
+    std::string audit_to;
+    std::string audit_symbols_str;
     audit_cmd->add_option("--from", audit_from, "Start date (YYYY-MM-DD)")->required();
     audit_cmd->add_option("--to", audit_to, "End date (YYYY-MM-DD)")->required();
     audit_cmd->add_option("--symbols", audit_symbols_str,

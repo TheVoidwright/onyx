@@ -53,12 +53,12 @@ class ScriptedResearchService final : public onyx::v1::AgentService::Service {
   }
 
   void Record(const onyx::v1::ResearchRequest& request) {
-    std::lock_guard<std::mutex> lock(mu_);
+    std::scoped_lock lock(mu_);
     requests_.push_back(request);
   }
 
   std::vector<onyx::v1::ResearchRequest> requests() {
-    std::lock_guard<std::mutex> lock(mu_);
+    std::scoped_lock lock(mu_);
     return requests_;
   }
 
@@ -185,7 +185,7 @@ TEST_F(ResearchReplTest, InterruptWriteSendsInterruptRequest) {
     }
     stream->Write(TextDelta("thinking"));
     {
-      std::lock_guard<std::mutex> lock(mu);
+      std::scoped_lock lock(mu);
       server_awaiting_interrupt = true;
     }
     cv.notify_all();

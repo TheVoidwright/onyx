@@ -65,7 +65,7 @@ class ExecutePostMortemTest : public ::testing::Test {
 
 TEST_F(ExecutePostMortemTest, WritesReportAndReturnsLessons) {
   pipeline::FakeAgentGateway gateway;
-  gateway.postmortem_responses.push_back(pipeline::PostMortemResultData{
+  gateway.postmortem_responses.emplace_back(pipeline::PostMortemResultData{
       .report_md = "# Post-Mortem\n\nfindings",
       .lessons =
           {{.category = "exit-timing", .finding = "f", .evidence = {"e"}, .confidence = 0.5}},
@@ -86,14 +86,17 @@ TEST_F(ExecutePostMortemTest, WritesReportAndReturnsLessons) {
   EXPECT_EQ(result->result.lessons[0].category, "exit-timing");
 
   ASSERT_EQ(gateway.postmortem_requests.size(), 1U);
-  ASSERT_TRUE(gateway.postmortem_requests[0].run_id.has_value());
-  EXPECT_EQ(*gateway.postmortem_requests[0].run_id, 42);
+  const std::optional<int64_t>& run_id = gateway.postmortem_requests[0].run_id;
+  ASSERT_TRUE(run_id.has_value());
+  if (run_id.has_value()) {
+    EXPECT_EQ(run_id.value(), 42);
+  }
   EXPECT_EQ(gateway.postmortem_requests[0].as_of, as_of);
 }
 
 TEST_F(ExecutePostMortemTest, OmittedRunIdReviewsAllOutcomes) {
   pipeline::FakeAgentGateway gateway;
-  gateway.postmortem_responses.push_back(
+  gateway.postmortem_responses.emplace_back(
       pipeline::PostMortemResultData{.report_md = "body", .lessons = {}});
 
   auto result = ExecutePostMortem(gateway, MakeDate(2026, 7, 12), std::nullopt, reports_dir_);
@@ -106,7 +109,7 @@ TEST_F(ExecutePostMortemTest, OmittedRunIdReviewsAllOutcomes) {
 
 TEST_F(ExecutePostMortemTest, PropagatesGatewayFailureAndWritesNothing) {
   pipeline::FakeAgentGateway gateway;
-  gateway.postmortem_responses.push_back(std::unexpected(std::string("sidecar unavailable")));
+  gateway.postmortem_responses.emplace_back(std::unexpected(std::string("sidecar unavailable")));
 
   auto result = ExecutePostMortem(gateway, MakeDate(2026, 7, 12), std::nullopt, reports_dir_);
   ASSERT_FALSE(result.has_value());

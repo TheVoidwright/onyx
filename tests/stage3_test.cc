@@ -94,7 +94,7 @@ TEST_F(Stage3Test, HappyPathPersistsPicksAndMarketNote) {
   SeedCandidate("AMZN", 4);
 
   FakeAgentGateway agent;
-  agent.advise_responses.push_back(
+  agent.advise_responses.emplace_back(
       MakeResponse({MakePick("MSFT", 1, "Strong breakout with confirming volume."),
                     MakePick("AAPL", 2, "Reversal setup, sentiment mixed.", {"mixed signal"}),
                     MakePick("GOOG", 3, "Trend continuation.")},
@@ -137,7 +137,7 @@ TEST_F(Stage3Test, InvalidSymbolFallsBack) {
   SeedCandidate("GOOG", 3);
 
   FakeAgentGateway agent;
-  agent.advise_responses.push_back(
+  agent.advise_responses.emplace_back(
       MakeResponse({MakePick("ZZZZ", 1, "Not a real candidate.")}, "note"));
   const Stage3Config config{.max_picks = 3, .min_picks = 1};
 
@@ -166,7 +166,7 @@ TEST_F(Stage3Test, DuplicateRankFallsBack) {
   SeedCandidate("GOOG", 3);
 
   FakeAgentGateway agent;
-  agent.advise_responses.push_back(MakeResponse(
+  agent.advise_responses.emplace_back(MakeResponse(
       {MakePick("AAPL", 1, "First."), MakePick("MSFT", 1, "Also first, invalid.")}, "note"));
   const Stage3Config config{.max_picks = 3, .min_picks = 1};
 
@@ -192,7 +192,7 @@ TEST_F(Stage3Test, AgentErrorFallsBackDeterministically) {
   SeedCandidate("META", 5);
 
   FakeAgentGateway agent;
-  agent.advise_responses.push_back(std::unexpected("sidecar error"));
+  agent.advise_responses.emplace_back(std::unexpected("sidecar error"));
   const Stage3Config config{.max_picks = 3, .min_picks = 2};
 
   const Stage3Result result = Run(agent, config);
@@ -216,7 +216,7 @@ TEST_F(Stage3Test, CounterTrendFlagPropagatesFromCandidateStatus) {
   SeedCandidate("NRM", 2, "screened");
 
   FakeAgentGateway agent;
-  agent.advise_responses.push_back(
+  agent.advise_responses.emplace_back(
       MakeResponse({MakePick("CTS", 1, "Fighting the tape but strong signal."),
                     MakePick("NRM", 2, "Clean setup.")},
                    "note"));

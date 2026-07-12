@@ -1,5 +1,6 @@
 #include "onyx/cli/research_repl.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <istream>
@@ -29,6 +30,75 @@ struct TurnState {
   bool stream_closed = false;
 };
 
+void PrintEvent(const onyx::v1::ResearchEvent& event, std::ostream& out, bool color,
+                bool& session_printed) {
+  switch (event.event_case()) {
+    case onyx::v1::ResearchEvent::kTextDelta:
+      out << event.text_delta();
+      out.flush();
+      break;
+    case onyx::v1::ResearchEvent::kTool:
+      out << "\n";
+      if (color) {
+        out << "\033[2m";
+      }
+      out << "[tool] " << event.tool().tool_name() << ": " << event.tool().summary();
+      if (color) {
+        out << "\033[0m";
+      }
+      out << "\n";
+      out.flush();
+      break;
+    case onyx::v1::ResearchEvent::kTurnComplete:
+      out << "\n";
+      if (not session_printed) {
+        out << "[session] " << event.turn_complete() << "\n";
+        session_printed = true;
+      }
+      out.flush();
+      break;
+    case onyx::v1::ResearchEvent::kError:
+      out << "\n[error] " << event.error() << "\n";
+      out.flush();
+      break;
+    case onyx::v1::ResearchEvent::EVENT_NOT_SET:
+      break;
+  }
+}
+
+void RunReaderLoop(Stream& stream, TurnState& state, std::ostream& out, bool color) {
+  bool session_printed = false;
+  onyx::v1::ResearchEvent event;
+  while (stream.Read(&event)) {
+    std::scoped_lock lock(state.mu);
+    PrintEvent(event, out, color, session_printed);
+    if (event.event_case() == onyx::v1::ResearchEvent::kTurnComplete) {
+      state.turn_active = false;
+      state.cv.notify_all();
+    }
+  }
+  std::scoped_lock lock(state.mu);
+  state.stream_closed = true;
+  state.turn_active = false;
+  state.cv.notify_all();
+}
+
+// Blocks until the current turn completes or the stream closes, forwarding an
+// interrupt request to the server on each poll tick.
+void WaitForTurn(Stream& stream, TurnState& state, std::atomic<bool>& interrupt_requested) {
+  std::unique_lock<std::mutex> lock(state.mu);
+  while (state.turn_active and not state.stream_closed) {
+    state.cv.wait_for(lock, kInterruptPollInterval);
+    if (interrupt_requested.exchange(false)) {
+      lock.unlock();
+      onyx::v1::ResearchRequest interrupt;
+      interrupt.set_interrupt(true);
+      stream.Write(interrupt);
+      lock.lock();
+    }
+  }
+}
+
 }  // namespace
 
 ResearchRepl::ResearchRepl(const std::string& uds_path, std::istream& in, std::ostream& out,
@@ -46,58 +116,13 @@ int ResearchRepl::Run() {
   std::unique_ptr<Stream> stream = stub_->ResearchChat(&context);
 
   TurnState state;
-
-  std::thread reader([&] {
-    bool session_printed = false;
-    onyx::v1::ResearchEvent event;
-    while (stream->Read(&event)) {
-      std::lock_guard<std::mutex> lock(state.mu);
-      switch (event.event_case()) {
-        case onyx::v1::ResearchEvent::kTextDelta:
-          out_ << event.text_delta();
-          out_.flush();
-          break;
-        case onyx::v1::ResearchEvent::kTool:
-          out_ << "\n";
-          if (options_.color) {
-            out_ << "\033[2m";
-          }
-          out_ << "[tool] " << event.tool().tool_name() << ": " << event.tool().summary();
-          if (options_.color) {
-            out_ << "\033[0m";
-          }
-          out_ << "\n";
-          out_.flush();
-          break;
-        case onyx::v1::ResearchEvent::kTurnComplete:
-          out_ << "\n";
-          if (not session_printed) {
-            out_ << "[session] " << event.turn_complete() << "\n";
-            session_printed = true;
-          }
-          out_.flush();
-          state.turn_active = false;
-          state.cv.notify_all();
-          break;
-        case onyx::v1::ResearchEvent::kError:
-          out_ << "\n[error] " << event.error() << "\n";
-          out_.flush();
-          break;
-        case onyx::v1::ResearchEvent::EVENT_NOT_SET:
-          break;
-      }
-    }
-    std::lock_guard<std::mutex> lock(state.mu);
-    state.stream_closed = true;
-    state.turn_active = false;
-    state.cv.notify_all();
-  });
+  std::thread reader([&] { RunReaderLoop(*stream, state, out_, options_.color); });
 
   bool first_request = true;
   std::string line;
   while (true) {
     {
-      std::lock_guard<std::mutex> lock(state.mu);
+      std::scoped_lock lock(state.mu);
       if (state.stream_closed) {
         break;
       }
@@ -123,27 +148,17 @@ int ResearchRepl::Run() {
 
     interrupt_requested_.store(false);
     {
-      std::lock_guard<std::mutex> lock(state.mu);
+      std::scoped_lock lock(state.mu);
       state.turn_active = true;
     }
     if (not stream->Write(request)) {
-      std::lock_guard<std::mutex> lock(state.mu);
+      std::scoped_lock lock(state.mu);
       state.stream_closed = true;
       state.turn_active = false;
       break;
     }
 
-    std::unique_lock<std::mutex> lock(state.mu);
-    while (state.turn_active and not state.stream_closed) {
-      state.cv.wait_for(lock, kInterruptPollInterval);
-      if (interrupt_requested_.exchange(false)) {
-        lock.unlock();
-        onyx::v1::ResearchRequest interrupt;
-        interrupt.set_interrupt(true);
-        stream->Write(interrupt);
-        lock.lock();
-      }
-    }
+    WaitForTurn(*stream, state, interrupt_requested_);
     if (state.stream_closed) {
       break;
     }

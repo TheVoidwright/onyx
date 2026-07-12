@@ -62,7 +62,7 @@ TEST(FormatAuditReportTest, GroupsErrorFirst) {
 
 TEST(ExecuteAuditDataTest, BuildsRequestAndReturnsResult) {
   pipeline::FakeAgentGateway gateway;
-  gateway.audit_responses.push_back(pipeline::AuditResultData{
+  gateway.audit_responses.emplace_back(pipeline::AuditResultData{
       .findings = {MakeFinding("AAPL", "warning")}, .summary_md = "summary"});
 
   const std::vector<std::string> symbols = {"AAPL", "MSFT"};
@@ -80,7 +80,8 @@ TEST(ExecuteAuditDataTest, BuildsRequestAndReturnsResult) {
 
 TEST(ExecuteAuditDataTest, EmptySymbolsRequestsSidecarChosenSample) {
   pipeline::FakeAgentGateway gateway;
-  gateway.audit_responses.push_back(pipeline::AuditResultData{.findings = {}, .summary_md = "s"});
+  gateway.audit_responses.emplace_back(
+      pipeline::AuditResultData{.findings = {}, .summary_md = "s"});
 
   auto result = ExecuteAuditData(gateway, {}, MakeDate(2026, 6, 1), MakeDate(2026, 7, 1));
   ASSERT_TRUE(result.has_value()) << result.error();
@@ -90,7 +91,7 @@ TEST(ExecuteAuditDataTest, EmptySymbolsRequestsSidecarChosenSample) {
 
 TEST(ExecuteAuditDataTest, PropagatesGatewayFailure) {
   pipeline::FakeAgentGateway gateway;
-  gateway.audit_responses.push_back(std::unexpected(std::string("sidecar unavailable")));
+  gateway.audit_responses.emplace_back(std::unexpected(std::string("sidecar unavailable")));
 
   auto result = ExecuteAuditData(gateway, {}, MakeDate(2026, 6, 1), MakeDate(2026, 7, 1));
   ASSERT_FALSE(result.has_value());

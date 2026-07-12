@@ -14,7 +14,7 @@ namespace {
 
 class PingOnlyAgentService final : public onyx::v1::AgentService::Service {
  public:
-  grpc::Status Ping(grpc::ServerContext*, const onyx::v1::PingRequest*,
+  grpc::Status Ping(grpc::ServerContext* /*context*/, const onyx::v1::PingRequest* /*request*/,
                     onyx::v1::PingResponse* response) override {
     response->set_version("test");
     response->set_model("fake");

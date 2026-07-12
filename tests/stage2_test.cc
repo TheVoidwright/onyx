@@ -30,7 +30,7 @@ SentimentResultData Result(double polarity, double confidence, std::vector<std::
 
 class FakeProvider : public MarketDataProvider {
  public:
-  Capabilities capabilities() const override { return Capabilities{}; }
+  [[nodiscard]] Capabilities capabilities() const override { return Capabilities{}; }
 
   std::expected<std::vector<DailyBar>, ProviderError> FetchBulkDaily(Date /*d*/) override {
     return std::vector<DailyBar>{};
@@ -73,7 +73,7 @@ class FakeProvider : public MarketDataProvider {
     news_by_symbol_[symbol] = std::unexpected(error);
   }
 
-  const std::vector<DateRange>& news_ranges() const { return news_ranges_; }
+  [[nodiscard]] const std::vector<DateRange>& news_ranges() const { return news_ranges_; }
 
  private:
   std::unordered_map<std::string, std::expected<std::vector<NewsItem>, ProviderError>>
@@ -119,7 +119,7 @@ TEST_F(Stage2Test, HappyPathLongAligned) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(0.6, 0.8, {"earnings beat"}, "Strong quarter."));
+  agent.sentiment_responses.emplace_back(Result(0.6, 0.8, {"earnings beat"}, "Strong quarter."));
 
   const auto result = RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -144,7 +144,7 @@ TEST_F(Stage2Test, FetchNewsUpperBoundIsAsOf) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(0.6, 0.8, {"earnings beat"}, "Strong quarter."));
+  agent.sentiment_responses.emplace_back(Result(0.6, 0.8, {"earnings beat"}, "Strong quarter."));
 
   const Date as_of = MakeDate(2026, 6, 1);
   RunStage2(*store_, provider, agent, run_id_, as_of, {});
@@ -157,7 +157,7 @@ TEST_F(Stage2Test, ShortAligned) {
   InsertCandidate("AMD", Direction::kShort, "rsi_reversal");
   FakeProvider provider;
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(-0.6, 0.8, {"downgrade"}, "Bearish outlook."));
+  agent.sentiment_responses.emplace_back(Result(-0.6, 0.8, {"downgrade"}, "Bearish outlook."));
 
   RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -170,7 +170,7 @@ TEST_F(Stage2Test, OpposedWhenPolaritySignContradictsDirection) {
   InsertCandidate("TSLA", Direction::kLong, "macd_cross");
   FakeProvider provider;
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(-0.6, 0.8, {"recall"}, "Negative news."));
+  agent.sentiment_responses.emplace_back(Result(-0.6, 0.8, {"recall"}, "Negative news."));
 
   RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -183,7 +183,7 @@ TEST_F(Stage2Test, PolarityAtBoundaryIsNotMixed) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(0.2, 0.8, {}, "Marginal."));
+  agent.sentiment_responses.emplace_back(Result(0.2, 0.8, {}, "Marginal."));
 
   RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -196,7 +196,7 @@ TEST_F(Stage2Test, PolarityJustBelowBoundaryIsMixed) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(0.19, 0.8, {}, "Marginal."));
+  agent.sentiment_responses.emplace_back(Result(0.19, 0.8, {}, "Marginal."));
 
   RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -209,7 +209,7 @@ TEST_F(Stage2Test, ConfidenceAtBoundaryIsNotMixed) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(0.6, 0.3, {}, "Thin but clear."));
+  agent.sentiment_responses.emplace_back(Result(0.6, 0.3, {}, "Thin but clear."));
 
   RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -222,7 +222,7 @@ TEST_F(Stage2Test, ConfidenceJustBelowBoundaryIsMixed) {
   InsertCandidate("NVDA", Direction::kLong, "sma_cross_20_50");
   FakeProvider provider;
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(0.6, 0.29, {}, "Too thin."));
+  agent.sentiment_responses.emplace_back(Result(0.6, 0.29, {}, "Too thin."));
 
   RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -237,8 +237,8 @@ TEST_F(Stage2Test, AgentFailureProducesUnavailableAndContinues) {
   FakeProvider provider;
   FakeAgentGateway agent;
   // NVDA sorts first (inserted first), so it gets the error; AMD succeeds.
-  agent.sentiment_responses.push_back(std::unexpected("sidecar error"));
-  agent.sentiment_responses.push_back(Result(-0.6, 0.8, {"downgrade"}, "Bearish."));
+  agent.sentiment_responses.emplace_back(std::unexpected("sidecar error"));
+  agent.sentiment_responses.emplace_back(Result(-0.6, 0.8, {"downgrade"}, "Bearish."));
 
   const auto result = RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -279,7 +279,7 @@ TEST_F(Stage2Test, ResumabilitySkipsExistingSentimentRows) {
 
   FakeProvider provider;
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(-0.6, 0.8, {"downgrade"}, "Bearish."));
+  agent.sentiment_responses.emplace_back(Result(-0.6, 0.8, {"downgrade"}, "Bearish."));
 
   const auto result = RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -305,7 +305,7 @@ TEST_F(Stage2Test, ProviderNewsErrorStillProcessesWithNoRecentNews) {
   provider.SetNewsError("NVDA",
                         ProviderError{.http_status = 500, .message = "provider unavailable"});
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(0.5, 0.5, {}, "No news available."));
+  agent.sentiment_responses.emplace_back(Result(0.5, 0.5, {}, "No news available."));
 
   const auto result = RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
@@ -326,7 +326,7 @@ TEST_F(Stage2Test, RequestCarriesStructuredFields) {
   item.source = "Reuters";
   provider.SetNews("NVDA", {item});
   FakeAgentGateway agent;
-  agent.sentiment_responses.push_back(Result(0.5, 0.5, {}, "OK."));
+  agent.sentiment_responses.emplace_back(Result(0.5, 0.5, {}, "OK."));
 
   RunStage2(*store_, provider, agent, run_id_, MakeDate(2026, 6, 1), {});
 
