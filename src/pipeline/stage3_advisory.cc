@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,6 +25,9 @@ constexpr std::string_view kMarketSymbol = "_MARKET_";
 
 std::string ReadFile(const std::filesystem::path& path) {
   std::ifstream in(path);
+  if (not in) {
+    throw std::runtime_error(fmt::format("failed to open prompt template: {}", path.string()));
+  }
   std::ostringstream buf;
   buf << in.rdbuf();
   return buf.str();
