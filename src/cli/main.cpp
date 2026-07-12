@@ -1,6 +1,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <limits>
+#include <optional>
 #include <print>
 #include <string>
 
@@ -12,9 +15,14 @@
 #include "onyx/data/store.h"
 #include "onyx/domain/date.h"
 #include "onyx/domain/enums.h"
+#include "onyx/llm/claude_cli_client.h"
 #include "onyx/pipeline/analyze_symbol.h"
 #include "onyx/pipeline/fetch.h"
 #include "onyx/pipeline/stage1_screen.h"
+#include "onyx/pipeline/stage2_sentiment.h"
+#include "onyx/pipeline/stage3_advisory.h"
+#include "onyx/quant/macro.h"
+#include "onyx/report/report.h"
 
 namespace {
 
@@ -62,7 +70,8 @@ int RunFetchCommand(const std::string& db_path, const std::string& config_path, 
 }
 
 int RunScanCommand(const std::string& db_path, const std::string& config_path,
-                   const std::string& as_of_str) {
+                   const std::string& as_of_str, bool stage1_only, const std::string& prompts_dir,
+                   const std::string& reports_dir) {
   auto config = onyx::LoadConfig(config_path);
   if (not config.has_value()) {
     std::println(stderr, "onyx scan: {}", config.error());
@@ -99,6 +108,87 @@ int RunScanCommand(const std::string& db_path, const std::string& config_path,
                  onyx::ToString(candidate.direction), candidate.score, candidate.levels.entry_low,
                  candidate.levels.stop, target1);
   }
+
+  if (stage1_only) {
+    return 0;
+  }
+
+  onyx::llm::ClaudeCliClient llm;
+  auto provider = onyx::data::PolygonProvider::FromEnv();
+  const bool have_provider = provider.has_value();
+  if (not have_provider) {
+    std::println(stderr,
+                 "onyx scan: warning: {} (set POLYGON_API_KEY) — skipping stage 2 sentiment",
+                 provider.error());
+  }
+
+  const auto macro = onyx::quant::ComputeMacroContext(*store, *as_of, config->macro);
+
+  if (have_provider) {
+    const auto stage2_prompt = std::filesystem::path(prompts_dir) / "stage2_sentiment.md";
+    const onyx::pipeline::Stage2Result stage2_result = onyx::pipeline::RunStage2(
+        *store, *provider, llm, result->run_id, *as_of, {}, stage2_prompt);
+    std::println("stage 2: processed {}, succeeded {}, unavailable {}", stage2_result.processed,
+                 stage2_result.succeeded, stage2_result.unavailable);
+  }
+
+  const auto stage3_prompt = std::filesystem::path(prompts_dir) / "stage3_advisory.md";
+  const onyx::pipeline::Stage3Result stage3_result =
+      onyx::pipeline::RunStage3(*store, llm, result->run_id, macro, {}, stage3_prompt);
+  std::println("stage 3: candidates {}, picks {}, llm_used {}", stage3_result.candidates_in,
+               stage3_result.picks_out, stage3_result.llm_used);
+
+  auto report_path = onyx::report::WriteMarkdownReport(*store, result->run_id, macro, reports_dir);
+  if (not report_path.has_value()) {
+    std::println(stderr, "onyx scan: {}", report_path.error());
+    return 1;
+  }
+  std::println("report: {}", report_path->string());
+  return 0;
+}
+
+int RunReportCommand(const std::string& db_path, const std::string& config_path, int64_t run_id,
+                     const std::string& reports_dir) {
+  auto config = onyx::LoadConfig(config_path);
+  if (not config.has_value()) {
+    std::println(stderr, "onyx report: {}", config.error());
+    return 1;
+  }
+  auto store = onyx::Store::Open(db_path);
+  if (not store.has_value()) {
+    std::println(stderr, "onyx report: {}", store.error());
+    return 1;
+  }
+
+  std::optional<onyx::Run> run;
+  if (run_id > 0) {
+    for (const onyx::Run& candidate_run : store->ListRuns(std::numeric_limits<int>::max())) {
+      if (candidate_run.run_id == run_id) {
+        run = candidate_run;
+        break;
+      }
+    }
+    if (not run.has_value()) {
+      std::println(stderr, "onyx report: no run with id {} found", run_id);
+      return 1;
+    }
+  } else {
+    auto runs = store->ListRuns(1);
+    if (runs.empty()) {
+      std::println(stderr, "onyx report: no runs found — run onyx scan first");
+      return 1;
+    }
+    run = runs.front();
+  }
+
+  const auto macro = onyx::quant::ComputeMacroContext(*store, run->as_of, config->macro);
+
+  auto report_path = onyx::report::WriteMarkdownReport(*store, run->run_id, macro, reports_dir);
+  if (not report_path.has_value()) {
+    std::println(stderr, "onyx report: {}", report_path.error());
+    return 1;
+  }
+  std::println("report: {}", report_path->string());
   return 0;
 }
 
@@ -159,11 +249,29 @@ int main(int argc, char** argv) {
         ->capture_default_str();
     fetch_cmd->callback([&] { exit_code = RunFetchCommand(db_path, config_path, backfill_days); });
 
-    auto* scan_cmd = app.add_subcommand("scan", "Run the Stage 1 screening pipeline");
+    auto* scan_cmd = app.add_subcommand(
+        "scan", "Run the full weekly funnel: screen, sentiment, advisory, and report");
     std::string scan_as_of;
     scan_cmd->add_option("--as-of", scan_as_of,
                          "As-of date (YYYY-MM-DD); default: latest bar date in the store");
-    scan_cmd->callback([&] { exit_code = RunScanCommand(db_path, config_path, scan_as_of); });
+    bool scan_stage1_only = false;
+    scan_cmd->add_flag("--stage1-only", scan_stage1_only,
+                       "Stop after Stage 1 screening; skip sentiment, advisory, and report");
+    std::string scan_prompts_dir = "prompts";
+    scan_cmd
+        ->add_option("--prompts-dir", scan_prompts_dir,
+                     "Directory holding stage2_sentiment.md and stage3_advisory.md, "
+                     "relative to the current working directory")
+        ->capture_default_str();
+    std::string scan_reports_dir = "reports";
+    scan_cmd
+        ->add_option("--reports-dir", scan_reports_dir,
+                     "Directory to write the markdown report into (created if missing)")
+        ->capture_default_str();
+    scan_cmd->callback([&] {
+      exit_code = RunScanCommand(db_path, config_path, scan_as_of, scan_stage1_only,
+                                 scan_prompts_dir, scan_reports_dir);
+    });
 
     auto* analyze_cmd = app.add_subcommand("analyze", "On-demand analysis for a single symbol");
     std::string analyze_symbol;
@@ -175,10 +283,17 @@ int main(int argc, char** argv) {
       exit_code = RunAnalyzeCommand(db_path, config_path, analyze_symbol, analyze_as_of);
     });
 
-    auto* report_cmd = app.add_subcommand("report", "Emit the markdown shortlist report");
+    auto* report_cmd = app.add_subcommand("report", "Regenerate the markdown shortlist report");
+    int64_t report_run_id = 0;
+    report_cmd->add_option("--run-id", report_run_id,
+                           "Run to report on; default: the latest run in the store");
+    std::string report_reports_dir = "reports";
+    report_cmd
+        ->add_option("--reports-dir", report_reports_dir,
+                     "Directory to write the markdown report into (created if missing)")
+        ->capture_default_str();
     report_cmd->callback([&] {
-      std::println(stderr, "onyx report: not implemented");
-      exit_code = 1;
+      exit_code = RunReportCommand(db_path, config_path, report_run_id, report_reports_dir);
     });
 
     auto* serve_cmd = app.add_subcommand("serve", "Run the gRPC server over a Unix domain socket");
