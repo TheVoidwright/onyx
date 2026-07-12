@@ -24,6 +24,8 @@ agreement_bonus_cap = 0.30
 [macro]
 counter_trend_penalty = 0.5
 sector_tailwind_bonus = 0.10
+spy_symbol = "SPY"
+sector_etfs = ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
 
 [levels]
 stop_atr_mult = 1.5

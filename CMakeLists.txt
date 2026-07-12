@@ -213,6 +213,7 @@ add_library(
   src/quant/indicators.cc
   src/quant/pivots.cc
   src/quant/signals.cc
+  src/core/config.cc
 )
 target_include_directories(onyx_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
 # Internal headers (e.g. src/data/provider/polygon_parsing.h) are not part of
@@ -256,6 +257,7 @@ add_executable(
   tests/indicators_test.cc
   tests/pivots_test.cc
   tests/signals_test.cc
+  tests/config_test.cc
 )
 target_link_libraries(onyx_tests PRIVATE onyx_core GTest::gtest_main)
 target_include_directories(onyx_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
