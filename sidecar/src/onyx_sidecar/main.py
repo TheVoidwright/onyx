@@ -66,7 +66,10 @@ def build_server(args: argparse.Namespace) -> tuple[grpc.aio.Server, grpc.aio.Ch
     servers: dict[str, McpServerConfig] = {
         onyx_tools.SERVER_NAME: onyx_tools.build_server(onyx_stub)
     }
-    massive_config = massive.build_config(os.environ.get("MASSIVE_API_KEY"))
+    # Polygon rebranded to Massive; both env vars carry the same key.
+    massive_config = massive.build_config(
+        os.environ.get("MASSIVE_API_KEY") or os.environ.get("POLYGON_API_KEY")
+    )
     if massive_config is not None:
         servers[massive.SERVER_NAME] = massive_config
 

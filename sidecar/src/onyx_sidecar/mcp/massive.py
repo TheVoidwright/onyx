@@ -2,8 +2,9 @@
 
 Launched via the ``mcp_massive`` console script installed with
 ``uv tool install "mcp_massive @ git+https://github.com/massive-com/mcp_massive"``.
-The server is only offered to agents when ``MASSIVE_API_KEY`` is set; without a
-key we omit it entirely so no agent can attempt a live market-data call.
+The server is only offered to agents when a key is set (``MASSIVE_API_KEY``,
+falling back to ``POLYGON_API_KEY`` — same service after the rebrand); without
+one we omit it entirely so no agent can attempt a live market-data call.
 """
 
 from __future__ import annotations
