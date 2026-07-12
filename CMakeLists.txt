@@ -225,6 +225,7 @@ add_library(
   src/llm/claude_cli_client.cc
   src/pipeline/stage2_sentiment.cc
   src/pipeline/stage3_advisory.cc
+  src/report/report.cc
 )
 target_include_directories(onyx_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
 # Internal headers (e.g. src/data/provider/polygon_parsing.h) are not part of
@@ -284,6 +285,7 @@ add_executable(
   tests/claude_cli_client_test.cc
   tests/stage2_test.cc
   tests/stage3_test.cc
+  tests/report_test.cc
 )
 target_link_libraries(onyx_tests PRIVATE onyx_core GTest::gtest_main)
 target_include_directories(onyx_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
