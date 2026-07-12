@@ -288,6 +288,21 @@ std::vector<DailyBar> Store::GetDailyBars(const std::string& symbol, Date as_of,
   return bars;
 }
 
+std::vector<DailyBar> Store::GetForwardBars(const std::string& symbol, Date after, Date until) {
+  SQLite::Statement stmt(*db_,
+                         "SELECT date, open, high, low, close, volume, vwap FROM bars_daily "
+                         "WHERE symbol = ? AND date > ? AND date <= ? ORDER BY date ASC");
+  stmt.bind(1, symbol);
+  stmt.bind(2, ToIso(after));
+  stmt.bind(3, ToIso(until));
+
+  std::vector<DailyBar> bars;
+  while (stmt.executeStep()) {
+    bars.push_back(RowToDailyBar(stmt, symbol));
+  }
+  return bars;
+}
+
 std::optional<Date> Store::LatestBarDate() {
   SQLite::Statement stmt(*db_, "SELECT MAX(date) FROM bars_daily");
   if (stmt.executeStep() and not stmt.getColumn(0).isNull()) {
@@ -659,6 +674,75 @@ std::vector<Advisory> Store::GetAdvisories(int64_t run_id) {
     advisory.narrative_md = stmt.getColumn(2).getString();
     advisory.flags_json = stmt.getColumn(3).getString();
     result.push_back(std::move(advisory));
+  }
+  return result;
+}
+
+std::vector<OpenCandidate> Store::ListOpenCandidates() {
+  SQLite::Statement stmt(
+      *db_,
+      "SELECT c.id, c.run_id, c.symbol, c.rank, c.score, c.direction, c.entry_low, c.entry_high, "
+      "c.stop, c.targets_json, c.risk_reward, c.hold_days_min, c.hold_days_max, "
+      "c.promoting_signal, c.status, r.as_of_date "
+      "FROM candidates c JOIN runs r ON r.run_id = c.run_id "
+      "WHERE r.kind = 'scan' "
+      "AND c.status NOT IN ('target_hit', 'stopped', 'expired', 'invalidated') "
+      "AND NOT EXISTS (SELECT 1 FROM outcomes o WHERE o.candidate_id = c.id) "
+      "ORDER BY c.run_id, c.rank");
+
+  std::vector<OpenCandidate> result;
+  while (stmt.executeStep()) {
+    OpenCandidate open;
+    Candidate& candidate = open.candidate;
+    candidate.id = stmt.getColumn(0).getInt64();
+    candidate.run_id = stmt.getColumn(1).getInt64();
+    candidate.symbol = stmt.getColumn(2).getString();
+    candidate.rank = stmt.getColumn(3).getInt();
+    candidate.score = stmt.getColumn(4).getDouble();
+    candidate.direction = *DirectionFromString(stmt.getColumn(5).getString());
+    candidate.levels.entry_low = stmt.getColumn(6).getDouble();
+    candidate.levels.entry_high = stmt.getColumn(7).getDouble();
+    candidate.levels.stop = stmt.getColumn(8).getDouble();
+    candidate.levels.targets = DecodeDoubles(stmt.getColumn(9).getString());
+    candidate.levels.risk_reward = stmt.getColumn(10).getDouble();
+    candidate.levels.hold_days_min = stmt.getColumn(11).getInt();
+    candidate.levels.hold_days_max = stmt.getColumn(12).getInt();
+    candidate.promoting_signal = stmt.getColumn(13).getString();
+    candidate.status = stmt.getColumn(14).getString();
+    open.run_as_of = *DateFromIso(stmt.getColumn(15).getString());
+    result.push_back(std::move(open));
+  }
+  return result;
+}
+
+void Store::InsertOutcome(int64_t candidate_id, const std::string& result, double max_favorable,
+                          double max_adverse, int days_held) {
+  SQLite::Statement stmt(*db_,
+                         "INSERT INTO outcomes (candidate_id, result, max_favorable, max_adverse, "
+                         "days_held) VALUES (?, ?, ?, ?, ?)");
+  stmt.bind(1, candidate_id);
+  stmt.bind(2, result);
+  stmt.bind(3, max_favorable);
+  stmt.bind(4, max_adverse);
+  stmt.bind(5, days_held);
+  stmt.exec();
+}
+
+std::vector<Outcome> Store::ListOutcomes() {
+  SQLite::Statement stmt(*db_,
+                         "SELECT o.candidate_id, o.result, o.max_favorable, o.max_adverse, "
+                         "o.days_held, c.promoting_signal FROM outcomes o "
+                         "JOIN candidates c ON c.id = o.candidate_id ORDER BY o.candidate_id");
+  std::vector<Outcome> result;
+  while (stmt.executeStep()) {
+    Outcome outcome;
+    outcome.candidate_id = stmt.getColumn(0).getInt64();
+    outcome.result = stmt.getColumn(1).getString();
+    outcome.max_favorable = stmt.getColumn(2).getDouble();
+    outcome.max_adverse = stmt.getColumn(3).getDouble();
+    outcome.days_held = stmt.getColumn(4).getInt();
+    outcome.promoting_signal = stmt.getColumn(5).getString();
+    result.push_back(std::move(outcome));
   }
   return result;
 }

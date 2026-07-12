@@ -50,4 +50,22 @@ struct Advisory {
   std::string flags_json;
 };
 
+// A persisted walk-forward outcome joined with its candidate's promoting
+// signal (empty on paths that do not join, e.g. plain inserts).
+struct Outcome {
+  int64_t candidate_id;
+  std::string result;
+  double max_favorable;
+  double max_adverse;
+  int days_held;
+  std::string promoting_signal;
+};
+
+// A candidate still eligible for outcome evaluation, paired with its run's
+// as_of date (the anchor for the strictly-forward bar read).
+struct OpenCandidate {
+  Candidate candidate;
+  Date run_as_of;
+};
+
 }  // namespace onyx

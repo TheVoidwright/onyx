@@ -45,6 +45,11 @@ class Store {
   // by date (oldest first). Never returns a bar with date > as_of.
   std::vector<DailyBar> GetDailyBars(const std::string& symbol, Date as_of, int lookback_bars);
 
+  // Forward-looking bar read for the outcome-evaluation drivers only: bars for
+  // symbol with after < date <= until, ascending. Deliberately kept out of the
+  // quant layer, which must never see bars past its own as_of.
+  std::vector<DailyBar> GetForwardBars(const std::string& symbol, Date after, Date until);
+
   std::optional<Date> LatestBarDate();
   std::optional<Date> LatestBarDate(const std::string& symbol);
   void DeleteDailyBars(const std::string& symbol);
@@ -80,6 +85,15 @@ class Store {
 
   void InsertAdvisory(const Advisory& advisory);
   std::vector<Advisory> GetAdvisories(int64_t run_id);
+
+  // Scan candidates still eligible for evaluation: status is none of the four
+  // terminal result strings and no outcomes row exists yet. Each is paired with
+  // its run's as_of date.
+  std::vector<OpenCandidate> ListOpenCandidates();
+  void InsertOutcome(int64_t candidate_id, const std::string& result, double max_favorable,
+                     double max_adverse, int days_held);
+  // All persisted outcomes joined with their candidate's promoting signal.
+  std::vector<Outcome> ListOutcomes();
 
  private:
   explicit Store(std::unique_ptr<SQLite::Database> db);
