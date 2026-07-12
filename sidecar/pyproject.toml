@@ -1,0 +1,51 @@
+[project]
+name = "onyx-sidecar"
+version = "0.1.0"
+description = "Onyx Agent SDK sidecar: serves AgentService over a Unix domain socket."
+requires-python = ">=3.13"
+dependencies = [
+    "claude-agent-sdk",
+    "grpcio",
+    "protobuf",
+]
+
+[project.scripts]
+onyx-sidecar = "onyx_sidecar.main:run"
+
+[dependency-groups]
+dev = [
+    "grpcio-tools",
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+    "pyright",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/onyx_sidecar"]
+
+[tool.ruff]
+line-length = 88
+src = ["src", "tests", "tools"]
+extend-exclude = ["src/onyx_sidecar/pb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+# gRPC servicer methods must match the proto RPC names (PascalCase).
+"src/onyx_sidecar/server.py" = ["N802"]
+
+[tool.pyright]
+include = ["src", "tests", "tools"]
+exclude = ["src/onyx_sidecar/pb"]
+pythonVersion = "3.13"
+typeCheckingMode = "basic"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
