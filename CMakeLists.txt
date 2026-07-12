@@ -214,16 +214,19 @@ add_library(
   src/quant/pivots.cc
   src/quant/signals.cc
   src/core/config.cc
+  src/core/version.cc
   src/quant/levels/levels.cc
   src/quant/macro/macro.cc
   src/quant/scoring/scoring.cc
   src/pipeline/fetch.cc
+  src/pipeline/stage1_screen.cc
 )
 target_include_directories(onyx_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
 # Internal headers (e.g. src/data/provider/polygon_parsing.h) are not part of
 # libonyx's public interface, but onyx_tests includes them directly to
 # exercise JSON parsing without HTTP.
 target_include_directories(onyx_core PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_compile_definitions(onyx_core PRIVATE ONYX_VERSION="0.1.0")
 target_link_libraries(
   onyx_core
   PUBLIC onyx_domain
@@ -266,6 +269,7 @@ add_executable(
   tests/macro_test.cc
   tests/scoring_test.cc
   tests/fetch_test.cc
+  tests/stage1_test.cc
 )
 target_link_libraries(onyx_tests PRIVATE onyx_core GTest::gtest_main)
 target_include_directories(onyx_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
