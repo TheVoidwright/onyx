@@ -47,7 +47,10 @@ ROLES: dict[str, Role] = {
     "postmortem": Role(
         name="postmortem",
         prompt_file="postmortem.md",
-        allowed_tools=[_ONYX_TOOLS],
+        # Backward-looking: reviewing resolved outcomes against what actually
+        # happened afterward is exactly what massive's post-entry price/news
+        # data is for, unlike the forward-looking pipeline roles.
+        allowed_tools=[_ONYX_TOOLS, _MASSIVE_TOOLS],
         max_turns=8,
     ),
     "auditor": Role(

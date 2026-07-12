@@ -1,4 +1,4 @@
-"""AnalyzeSentiment and Advise RPC behavior.
+"""AnalyzeSentiment, Advise, RunPostMortem, and AuditData RPC behavior.
 
 Covers prompt construction, JSON-schema and semantic-validation retries, and
 provenance context/flush wiring, all offline via ``FakeBackend`` and
@@ -272,3 +272,165 @@ async def test_provenance_flush_failure_does_not_fail_rpc():
         response = await stub.AnalyzeSentiment(_sentiment_request())
 
     assert response.polarity == pytest.approx(0.6)
+
+
+def _postmortem_request(*, run_id: int | None = 42) -> agent_pb2.PostMortemRequest:
+    request = agent_pb2.PostMortemRequest(as_of_date="2026-07-01")
+    if run_id is not None:
+        request.run_id = run_id
+    return request
+
+
+_VALID_POSTMORTEM_PAYLOAD = {
+    "report_md": "# Post-Mortem\n\nReviewed 3 outcomes.",
+    "lessons": [
+        {
+            "category": "exit-timing",
+            "finding": "Stops were too tight during high-vol regimes.",
+            "evidence": ["get_outcomes: run 42, AAPL, stopped after 2 sessions"],
+            "confidence": 0.6,
+        }
+    ],
+}
+
+
+async def test_run_post_mortem_happy_path():
+    backend = _ContextCapturingBackend([json.dumps(_VALID_POSTMORTEM_PAYLOAD)])
+    runner = AgentRunner(backend=backend, model="test-model")
+    recorder = _SpyRecorder(FakeOnyxStub())
+
+    async with _agent_stub(runner, recorder) as stub:
+        response = await stub.RunPostMortem(_postmortem_request())
+
+    assert response.report_md == _VALID_POSTMORTEM_PAYLOAD["report_md"]
+    assert len(response.lessons) == 1
+    lesson = response.lessons[0]
+    assert lesson.category == "exit-timing"
+    assert lesson.finding == _VALID_POSTMORTEM_PAYLOAD["lessons"][0]["finding"]
+    assert list(lesson.evidence) == _VALID_POSTMORTEM_PAYLOAD["lessons"][0]["evidence"]
+    assert lesson.confidence == pytest.approx(0.6)
+
+    assert backend.run_ids == [42]
+    assert backend.stages == ["postmortem"]
+    assert recorder.flush_calls == 1
+
+    # Backward-looking review: post-entry evidence needs live market data, so
+    # the postmortem role must carry massive tools alongside onyx.
+    assert backend.last_options is not None
+    assert "mcp__massive" in backend.last_options.allowed_tools
+    assert "mcp__onyx" in backend.last_options.allowed_tools
+
+
+async def test_run_post_mortem_all_outcomes_when_run_id_unset():
+    backend = _ContextCapturingBackend([json.dumps(_VALID_POSTMORTEM_PAYLOAD)])
+    runner = AgentRunner(backend=backend, model="test-model")
+    recorder = ProvenanceRecorder(FakeOnyxStub())  # type: ignore[arg-type]
+
+    async with _agent_stub(runner, recorder) as stub:
+        await stub.RunPostMortem(_postmortem_request(run_id=None))
+
+    assert backend.run_ids == [0]
+    assert "All resolved outcomes" in backend.prompts[0]
+
+
+async def test_run_post_mortem_retries_then_succeeds():
+    backend = FakeBackend(["not json at all", json.dumps(_VALID_POSTMORTEM_PAYLOAD)])
+    runner = AgentRunner(backend=backend, model="test-model")
+    recorder = ProvenanceRecorder(FakeOnyxStub())  # type: ignore[arg-type]
+
+    async with _agent_stub(runner, recorder) as stub:
+        response = await stub.RunPostMortem(_postmortem_request())
+
+    assert response.report_md == _VALID_POSTMORTEM_PAYLOAD["report_md"]
+    assert backend.calls == 2
+
+
+async def test_run_post_mortem_confidence_out_of_range_rejected():
+    bad_payload = json.loads(json.dumps(_VALID_POSTMORTEM_PAYLOAD))
+    bad_payload["lessons"][0]["confidence"] = 1.5
+    backend = FakeBackend([json.dumps(bad_payload)])
+    runner = AgentRunner(backend=backend, model="test-model")
+    recorder = ProvenanceRecorder(FakeOnyxStub())  # type: ignore[arg-type]
+
+    async with _agent_stub(runner, recorder) as stub:
+        with pytest.raises(grpc.aio.AioRpcError) as excinfo:
+            await stub.RunPostMortem(_postmortem_request())
+
+    assert excinfo.value.code() == grpc.StatusCode.INTERNAL
+    assert backend.calls == 3
+
+
+def _audit_request(*, symbols: list[str] | None = None) -> agent_pb2.AuditDataRequest:
+    return agent_pb2.AuditDataRequest(
+        symbols=["AAPL", "MSFT"] if symbols is None else symbols,
+        from_date="2026-06-01",
+        to_date="2026-07-01",
+    )
+
+
+_VALID_AUDIT_PAYLOAD = {
+    "summary_md": "# Data Audit\n\nChecked AAPL and MSFT; both mostly clean.",
+    "findings": [
+        {
+            "symbol": "AAPL",
+            "kind": "gap",
+            "detail": (
+                "Our store has no bar for 2026-06-03; Massive shows a regular "
+                "trading day (close 191.20, volume 42.1M)."
+            ),
+            "severity": "warning",
+        }
+    ],
+}
+
+
+async def test_audit_data_happy_path():
+    backend = _ContextCapturingBackend([json.dumps(_VALID_AUDIT_PAYLOAD)])
+    runner = AgentRunner(backend=backend, model="test-model")
+    recorder = _SpyRecorder(FakeOnyxStub())
+
+    async with _agent_stub(runner, recorder) as stub:
+        response = await stub.AuditData(_audit_request())
+
+    assert response.summary_md == _VALID_AUDIT_PAYLOAD["summary_md"]
+    assert len(response.findings) == 1
+    finding = response.findings[0]
+    assert finding.symbol == "AAPL"
+    assert finding.kind == "gap"
+    assert finding.severity == "warning"
+
+    assert backend.run_ids == [0]
+    assert backend.stages == ["audit"]
+    assert recorder.flush_calls == 1
+    assert backend.last_options is not None
+    assert "mcp__massive" in backend.last_options.allowed_tools
+    assert "mcp__onyx" in backend.last_options.allowed_tools
+
+
+async def test_audit_data_empty_symbols_prompts_for_sample():
+    backend = _ContextCapturingBackend([json.dumps(_VALID_AUDIT_PAYLOAD)])
+    runner = AgentRunner(backend=backend, model="test-model")
+    recorder = ProvenanceRecorder(FakeOnyxStub())  # type: ignore[arg-type]
+
+    async with _agent_stub(runner, recorder) as stub:
+        await stub.AuditData(_audit_request(symbols=[]))
+
+    assert "representative sample" in backend.prompts[0]
+
+
+async def test_audit_data_severity_enum_enforced():
+    bad_payload = json.loads(json.dumps(_VALID_AUDIT_PAYLOAD))
+    bad_payload["findings"][0]["severity"] = "critical"
+    backend = FakeBackend([json.dumps(bad_payload)])
+    runner = AgentRunner(backend=backend, model="test-model")
+    recorder = ProvenanceRecorder(FakeOnyxStub())  # type: ignore[arg-type]
+
+    async with _agent_stub(runner, recorder) as stub:
+        with pytest.raises(grpc.aio.AioRpcError) as excinfo:
+            await stub.AuditData(_audit_request())
+
+    details = excinfo.value.details()
+    assert excinfo.value.code() == grpc.StatusCode.INTERNAL
+    assert details is not None
+    assert "severity" in details
+    assert backend.calls == 3

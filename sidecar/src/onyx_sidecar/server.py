@@ -1,10 +1,10 @@
 """AgentService servicer.
 
 ``Ping`` answers with the sidecar version and configured model.
-``AnalyzeSentiment`` and ``Advise`` build a per-request prompt, run it
-through the :class:`AgentRunner`, and map the validated JSON onto the
-response message. Every other RPC still returns ``UNIMPLEMENTED`` — later
-waves fill them in.
+``AnalyzeSentiment``, ``Advise``, ``RunPostMortem``, and ``AuditData`` each
+build a per-request prompt, run it through the :class:`AgentRunner`, and map
+the validated JSON onto the response message. ``ResearchChat`` is the
+streaming multi-turn RPC and is handled separately below.
 """
 
 from __future__ import annotations
@@ -30,7 +30,14 @@ from onyx_sidecar.agents.research import (
 from onyx_sidecar.agents.runner import AgentRunner
 from onyx_sidecar.pb.onyx.v1 import agent_pb2, agent_pb2_grpc, onyx_pb2
 from onyx_sidecar.provenance import ProvenanceRecorder, provenance_context
-from onyx_sidecar.schemas import ADVISE_SCHEMA, SENTIMENT_SCHEMA, SchemaError
+from onyx_sidecar.schemas import (
+    ADVISE_SCHEMA,
+    AUDIT_SCHEMA,
+    AUDIT_SEVERITIES,
+    POSTMORTEM_SCHEMA,
+    SENTIMENT_SCHEMA,
+    SchemaError,
+)
 
 ResearchSessionFactory = Callable[[], ResearchSession]
 
@@ -134,16 +141,61 @@ class AgentServicer(agent_pb2_grpc.AgentServiceServicer):
         request: agent_pb2.PostMortemRequest,
         context: grpc.aio.ServicerContext,
     ) -> agent_pb2.PostMortemResponse:
-        await _unimplemented(context, "RunPostMortem")
-        return agent_pb2.PostMortemResponse()
+        prompt = _build_postmortem_prompt(request)
+        with provenance_context(request.run_id or 0, "postmortem"):
+            try:
+                result = await self._runner.run_structured(
+                    "postmortem", prompt, schema=POSTMORTEM_SCHEMA
+                )
+            except SchemaError as exc:
+                await context.abort(grpc.StatusCode.INTERNAL, str(exc))
+                return agent_pb2.PostMortemResponse()
+            finally:
+                await self._flush_provenance()
+        lessons = [
+            agent_pb2.Lesson(
+                category=lesson["category"],
+                finding=lesson["finding"],
+                evidence=list(lesson["evidence"]),
+                confidence=lesson["confidence"],
+            )
+            for lesson in result["lessons"]
+        ]
+        return agent_pb2.PostMortemResponse(
+            report_md=result["report_md"], lessons=lessons
+        )
 
     async def AuditData(
         self,
         request: agent_pb2.AuditDataRequest,
         context: grpc.aio.ServicerContext,
     ) -> agent_pb2.AuditDataResponse:
-        await _unimplemented(context, "AuditData")
-        return agent_pb2.AuditDataResponse()
+        prompt = _build_audit_prompt(request)
+        with provenance_context(0, "audit"):
+            try:
+                result = await self._runner.run_structured(
+                    "auditor",
+                    prompt,
+                    schema=AUDIT_SCHEMA,
+                    extra_validate=_validate_audit_findings,
+                )
+            except SchemaError as exc:
+                await context.abort(grpc.StatusCode.INTERNAL, str(exc))
+                return agent_pb2.AuditDataResponse()
+            finally:
+                await self._flush_provenance()
+        findings = [
+            agent_pb2.AuditFinding(
+                symbol=finding["symbol"],
+                kind=finding["kind"],
+                detail=finding["detail"],
+                severity=finding["severity"],
+            )
+            for finding in result["findings"]
+        ]
+        return agent_pb2.AuditDataResponse(
+            findings=findings, summary_md=result["summary_md"]
+        )
 
     async def ResearchChat(
         self,
@@ -330,3 +382,54 @@ def _validate_picks(
         raise SchemaError(
             f"pick ranks {ranks} do not form a unique permutation of 1..{len(picks)}"
         )
+
+
+def _build_postmortem_prompt(request: agent_pb2.PostMortemRequest) -> str:
+    if request.HasField("run_id"):
+        scope = (
+            f"Restricted to run_id {request.run_id}. Call get_outcomes with "
+            f"run_id={request.run_id}."
+        )
+    else:
+        scope = "All resolved outcomes. Call get_outcomes with no run_id."
+    return (
+        f"As-of date: {request.as_of_date}\n"
+        f"Scope: {scope}\n\n"
+        "Review the resolved outcomes in scope via the onyx MCP tools, joining "
+        "each outcome with its originating candidate (get_candidates) to see "
+        "what was actually predicted. Gather post-entry evidence (price path "
+        "after entry, news around entry and resolution) via the massive MCP "
+        "tools for the outcomes most worth explaining, then produce structured "
+        "lessons grounded in that evidence."
+    )
+
+
+def _build_audit_prompt(request: agent_pb2.AuditDataRequest) -> str:
+    symbols = list(request.symbols)
+    if symbols:
+        scope = "Symbols: " + ", ".join(symbols)
+    else:
+        scope = (
+            "No symbols were specified. Choose a representative sample of the "
+            "stored universe yourself using the onyx MCP tools (prefer symbols "
+            "that appear in recent runs)."
+        )
+    return (
+        f"{scope}\n"
+        f"Date range: {request.from_date} to {request.to_date}\n\n"
+        "Cross-check our stored bars for these symbols over this date range "
+        "against Massive market data. Use the onyx MCP tools to inspect what "
+        "we have stored and the massive MCP tools to fetch reference data for "
+        "comparison. Look for gaps, split/dividend adjustment mismatches, and "
+        "suspicious zero-volume runs."
+    )
+
+
+def _validate_audit_findings(value: Any) -> None:
+    for index, finding in enumerate(value["findings"]):
+        severity = finding["severity"]
+        if severity not in AUDIT_SEVERITIES:
+            raise SchemaError(
+                f"$.findings[{index}].severity: '{severity}' is not one of "
+                f"{sorted(AUDIT_SEVERITIES)}"
+            )

@@ -113,3 +113,47 @@ ADVISE_SCHEMA: Schema = {
         "market_note": {"type": "string"},
     },
 }
+
+POSTMORTEM_SCHEMA: Schema = {
+    "type": "object",
+    "required": ["report_md", "lessons"],
+    "properties": {
+        "report_md": {"type": "string"},
+        "lessons": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["category", "finding", "evidence", "confidence"],
+                "properties": {
+                    "category": {"type": "string"},
+                    "finding": {"type": "string"},
+                    "evidence": {"type": "array", "items": {"type": "string"}},
+                    "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                },
+            },
+        },
+    },
+}
+
+AUDIT_SCHEMA: Schema = {
+    "type": "object",
+    "required": ["summary_md", "findings"],
+    "properties": {
+        "summary_md": {"type": "string"},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["symbol", "kind", "detail", "severity"],
+                "properties": {
+                    "symbol": {"type": "string"},
+                    "kind": {"type": "string"},
+                    "detail": {"type": "string"},
+                    "severity": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+AUDIT_SEVERITIES = frozenset({"info", "warning", "error"})

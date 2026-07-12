@@ -9,7 +9,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import grpc
-import pytest
 
 from onyx_sidecar import __version__, main
 from onyx_sidecar.pb.onyx.v1 import agent_pb2, agent_pb2_grpc
@@ -39,21 +38,6 @@ async def test_ping_answers_version_and_model():
                 response = await stub.Ping(agent_pb2.PingRequest())
                 assert response.version == __version__
                 assert response.model == "test-model"
-        finally:
-            await server.stop(0)
-            await core_channel.close()
-
-
-async def test_unimplemented_rpc_returns_unimplemented():
-    with _short_socket_args() as args:
-        server, core_channel = main.build_server(args)
-        await server.start()
-        try:
-            async with grpc.aio.insecure_channel(f"unix:{args.uds}") as channel:
-                stub = agent_pb2_grpc.AgentServiceStub(channel)
-                with pytest.raises(grpc.aio.AioRpcError) as excinfo:
-                    await stub.RunPostMortem(agent_pb2.PostMortemRequest())
-                assert excinfo.value.code() == grpc.StatusCode.UNIMPLEMENTED
         finally:
             await server.stop(0)
             await core_channel.close()
